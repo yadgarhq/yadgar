@@ -22,9 +22,15 @@
 //!
 //! On a mirrored task: a delete, a description or metadata edit, an edge, a
 //! bad title ([`crate::harness::write_back`]); yaadgaar refusing the write (a
-//! stale `expect_version` or an illegal move), after which the file is
-//! refreshed from yaadgaar, because yaadgaar wins; and a gateway that cannot be
+//! stale `expect_version` or an illegal move); and a gateway that cannot be
 //! reached, because allowing then would leave the two diverged.
+//!
+//! A stale `expect_version` is read once and retried once, when the field the
+//! send changes still holds the mirrored value. A task already in the
+//! requested state is allowed with no further call. Any other refusal, a
+//! conflict (the field moved upstream), or a retry the budget cannot cover
+//! refreshes the file from yaadgaar, because yaadgaar wins, and refuses. All
+//! gateway calls of one invocation share [`BUDGET`].
 //!
 //! `task-completed` refuses a mirrored completion unless `task-update` left a
 //! FRESH marker for the same task, the same `prompt_id` AND the same
@@ -43,31 +49,37 @@
 //! `written` alone.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Value};
 
 use super::Decision;
 use crate::config::{Config, ConfigError};
 use crate::harness::claude_code;
-use crate::harness::record::Desired;
 use crate::harness::scope::Settings;
 use crate::harness::state::{self, Entry, Marker, State};
 use crate::harness::sync;
 use crate::harness::write_back::{self, Verdict};
 use crate::harness::Env;
 use crate::printable::printable;
-use crate::proxy::ToolCaller;
 
 mod gateway;
+mod retry;
 
-use gateway::{bounded, call, caller, runtime, unreachable, Fault};
+use gateway::{caller, runtime, unreachable, Fault};
 
 /// The `PreToolUse` handler, matcher `TaskUpdate`.
 pub const TASK_UPDATE: &str = "task-update";
 
 /// The `TaskCompleted` handler.
 pub const TASK_COMPLETED: &str = "task-completed";
+
+/// The time one hook invocation may spend on all its gateway calls together.
+///
+/// SIXTY SECONDS: the longest path with a retry is five calls (edit, read,
+/// edit, transition, read) at [`super::session_start::DEADLINE`] each, 5 x 12 s,
+/// one tenth of Claude Code's 600 s default timeout for a command hook.
+pub const BUDGET: Duration = Duration::from_secs(60); // ADR-0569-EXCEPTION(CC): 5 calls x 12 s = 60 s, under the 600 s hook timeout; the bound is the hook's own, not a per-install knob.
 
 /// The handlers in this module. A panic in one of them passes the call
 /// through (`process::run`).
@@ -110,9 +122,15 @@ pub fn run(name: &str, payload: &Value) -> Decision {
 
 /// [`run`], with every input a parameter.
 pub fn handle(name: &str, payload: &Value, inputs: Inputs) -> Decision {
+    handle_within(name, payload, inputs, BUDGET)
+}
+
+/// [`handle`], with every gateway call of this invocation sharing *budget*.
+pub fn handle_within(name: &str, payload: &Value, inputs: Inputs, budget: Duration) -> Decision {
+    let until = Instant::now() + budget;
     let decision = match name {
-        TASK_UPDATE => task_update(payload, inputs),
-        TASK_COMPLETED => task_completed(payload, inputs),
+        TASK_UPDATE => task_update(payload, inputs, until),
+        TASK_COMPLETED => task_completed(payload, inputs, until),
         _ => Decision::Allow,
     };
     match decision {
@@ -245,7 +263,7 @@ fn str_at<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
 }
 
 /// `PreToolUse` on `TaskUpdate`.
-fn task_update(payload: &Value, inputs: Inputs) -> Decision {
+fn task_update(payload: &Value, inputs: Inputs, until: Instant) -> Decision {
     if str_at(payload, "tool_name") != Some("TaskUpdate") {
         return Decision::Allow;
     }
@@ -295,7 +313,7 @@ fn task_update(payload: &Value, inputs: Inputs) -> Decision {
         if let Some(to) = change.to {
             sends.push(("transition_task", json!({ "to": to })));
         }
-        if let Err(reason) = send_all(&mut m, &mut entry, &sends, &inputs, payload) {
+        if let Err(reason) = send_all(&mut m, &mut entry, &sends, &inputs, payload, until) {
             // Saved, so a refresh and any write that landed are recorded.
             if let Err(e) = m.save() {
                 tracing::warn!("the sync state was not saved after a refusal: {e}");
@@ -334,7 +352,7 @@ fn task_update(payload: &Value, inputs: Inputs) -> Decision {
 }
 
 /// `TaskCompleted`.
-fn task_completed(payload: &Value, inputs: Inputs) -> Decision {
+fn task_completed(payload: &Value, inputs: Inputs, until: Instant) -> Decision {
     let Some(task_id) = str_at(payload, "task_id") else {
         return Decision::Allow;
     };
@@ -367,6 +385,7 @@ fn task_completed(payload: &Value, inputs: Inputs) -> Decision {
         &[("transition_task", json!({ "to": "done" }))],
         &inputs,
         payload,
+        until,
     );
     if sent.is_ok() {
         entry.status = "done".into();
@@ -388,45 +407,53 @@ fn task_completed(payload: &Value, inputs: Inputs) -> Decision {
 
 /// Send each `(tool, arguments)` in turn, each with the version the last one
 /// returned. *entry* follows every call that landed, and the caller stores it
-/// only when ALL of them did. On a failure the state keeps the version it
-/// had, or the one `refresh` read from yaadgaar.
+/// only when ALL of them did. Every gateway call shares the budget that ends at
+/// *until*. A refusal with the `VERSION_MISMATCH:` token starts ONE
+/// read-and-retry cycle ([`retry::cycle`]): the task is read, a send whose task
+/// already holds the value needs no call, and a send whose field still holds
+/// the mirrored value goes again with the fresh version. Any other refusal, a
+/// conflict, or a retry the budget cannot cover refreshes the file and
+/// refuses. On a failure the state keeps the version it had, or the one the
+/// refresh read from yaadgaar.
 fn send_all(
     m: &mut Mirror,
     entry: &mut Entry,
     sends: &[(&str, Value)],
     inputs: &Inputs,
     payload: &Value,
+    until: Instant,
 ) -> Result<(), String> {
     let caller = caller(inputs, &m.state.project, payload).map_err(|why| unreachable(&why))?;
-    let deadline = inputs.deadline;
     let rt = runtime()?;
     let mut result = Ok(());
-    for (tool, extra) in sends {
-        let mut args = json!({ "id": m.urn, "expect_version": entry.version });
-        if let (Some(args), Some(extra)) = (args.as_object_mut(), extra.as_object()) {
-            args.extend(extra.clone());
-        }
-        match rt.block_on(bounded(deadline, call(&caller, tool, args))) {
-            Ok(answer) => match answer.get("version").and_then(Value::as_u64) {
-                Some(version) => entry.version = version,
-                None => {
-                    result = Err(refresh(
-                        m,
-                        &rt,
-                        &caller,
-                        deadline,
-                        "answered with no version",
-                    ));
+    {
+        let cx = retry::Call {
+            rt: &rt,
+            caller: &caller,
+            deadline: inputs.deadline,
+            until,
+        };
+        for (i, (tool, extra)) in sends.iter().enumerate() {
+            match retry::send_one(&cx, m, entry, tool, extra) {
+                Ok(answer) => match answer.get("version").and_then(Value::as_u64) {
+                    Some(version) => entry.version = version,
+                    None => {
+                        result = Err(retry::refresh(&cx, m, "answered with no version"));
+                        break;
+                    }
+                },
+                Err(Fault::Refused(why)) if write_back::version_mismatch(&why) => {
+                    result = retry::cycle(&cx, m, entry, &sends[i..], &why);
                     break;
                 }
-            },
-            Err(Fault::Refused(why)) => {
-                result = Err(refresh(m, &rt, &caller, deadline, &why));
-                break;
-            }
-            Err(Fault::Unreachable(why)) => {
-                result = Err(unreachable(&why));
-                break;
+                Err(Fault::Refused(why)) => {
+                    result = Err(retry::refresh(&cx, m, &why));
+                    break;
+                }
+                Err(Fault::Unreachable(why)) => {
+                    result = Err(unreachable(&why));
+                    break;
+                }
             }
         }
     }
@@ -436,56 +463,6 @@ fn send_all(
     // entry from yaadgaar if it could; if it could not, the stale version
     // makes the next sync see yaadgaar ahead and rewrite the file from it.
     result
-}
-
-/// Rewrite the file from yaadgaar (yaadgaar wins), and say why the call was
-/// refused.
-fn refresh(
-    m: &mut Mirror,
-    rt: &tokio::runtime::Runtime,
-    caller: &ToolCaller,
-    deadline: Duration,
-    why: &str,
-) -> String {
-    let refused = format!("yaadgaar refused the change: {}", printable(why));
-    let read = rt.block_on(bounded(
-        deadline,
-        call(caller, "read_task", json!({ "id": m.urn })),
-    ));
-    let outcome = match read.map(|task| apply_fresh(m, &task)) {
-        Ok(Ok(())) => "the task was refreshed from yaadgaar; re-read it with TaskGet and retry",
-        _ => "the task could not be refreshed from yaadgaar; retry",
-    };
-    format!("{refused}. The change was not made, and {outcome}.")
-}
-
-/// Write the task yaadgaar answered into the file and the state.
-fn apply_fresh(m: &mut Mirror, task: &Value) -> Result<(), String> {
-    let d = Desired {
-        urn: m.urn.clone(),
-        number: task
-            .get("number")
-            .and_then(Value::as_i64)
-            .ok_or("no number")?,
-        title: str_at(task, "title").ok_or("no title")?.to_string(),
-        status: str_at(task, "status").ok_or("no status")?.to_string(),
-        version: task
-            .get("version")
-            .and_then(Value::as_u64)
-            .ok_or("no version")?,
-    };
-    if str_at(task, "id") != Some(m.urn.as_str()) {
-        return Err("a different task".into());
-    }
-    if m.settings.scope.holds(&d.status) && sync::rewrite(&m.dir, m.id, &d)? {
-        m.state.entries.insert(m.urn.clone(), sync::entry(m.id, &d));
-    } else {
-        if sync::remove(&m.dir, m.id, &m.urn)? {
-            sync::stamp_highwatermark(&m.dir, m.id)?;
-        }
-        m.state.entries.remove(&m.urn);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

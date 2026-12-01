@@ -149,7 +149,44 @@ impl Home {
         let answers = answers.into_iter().map(|a| ("200 OK", a)).collect();
         let (addr, served) = rt.block_on(crate::testserver::answer_each(answers));
         let decision = self.run(name, payload, Some(format!("http://{addr}/")));
-        let requests = rt.block_on(served).unwrap();
+        let requests = wait_served(&rt, served);
+        (decision, requests.iter().map(|r| body(r)).collect())
+    }
+
+    /// [`Home::converse`] through `handle_within` with *budget* (the
+    /// handler's deadline stays 5 s).
+    fn converse_within(
+        &self,
+        name: &str,
+        payload: &Value,
+        answers: Vec<&'static str>,
+        budget: Duration,
+    ) -> (Decision, Vec<Value>) {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let answers = answers.into_iter().map(|a| ("200 OK", a)).collect();
+        let (addr, served) = rt.block_on(crate::testserver::answer_each(answers));
+        let url = format!("http://{addr}/");
+        let env = self.env();
+        let config = || {
+            Ok(Config::new(
+                &self.root.join("cfg"),
+                url.clone(),
+                "tok".into(),
+            ))
+        };
+        let decision = super::handle_within(
+            name,
+            payload,
+            Inputs {
+                env: &env,
+                config: &config,
+                config_dir: &self.root.join("cfg"),
+                deadline: Duration::from_secs(5),
+                now: self.now.get(),
+            },
+            budget,
+        );
+        let requests = wait_served(&rt, served);
         (decision, requests.iter().map(|r| body(r)).collect())
     }
 
@@ -192,6 +229,18 @@ fn desired(status: &str, version: u64, title: &str) -> Desired {
         status: status.into(),
         version,
     }
+}
+
+/// Every request the test gateway served. The wait is bounded: a handler that
+/// makes fewer requests than answers were queued would otherwise hang the
+/// test instead of failing it.
+fn wait_served(
+    rt: &tokio::runtime::Runtime,
+    served: tokio::task::JoinHandle<Vec<String>>,
+) -> Vec<String> {
+    rt.block_on(async { tokio::time::timeout(Duration::from_secs(20), served).await })
+        .expect("the handler made fewer requests than answers were queued (20 s)")
+        .unwrap()
 }
 
 /// A request's JSON body.
@@ -760,3 +809,577 @@ fn a_failed_refresh_after_a_partial_write_leaves_the_version_stale_so_the_next_s
     assert_eq!(out.refreshed, 1, "{out:?}");
     assert_eq!(home.file(4)["subject"], "#7 New");
 }
+
+// ---- AC2: a VERSION_MISMATCH refusal is read once and retried once ----
+
+/// `VM(n)`: the gateway's refusal when the task sits at version *n*.
+fn vm(n: u64) -> &'static str {
+    refused(&format!(
+        "VERSION_MISMATCH: the task was at version {n} when read, not the expect_version you sent; nothing was written."
+    ))
+}
+
+/// `fresh(title, status, version)`: a `read_task` answer.
+fn fresh(title: &str, status: &str, version: u64) -> &'static str {
+    ok(json!({"id": URN, "number": 7, "title": title, "status": status, "version": version}))
+}
+
+/// One request as a literal: `transition_task:3:in_progress`,
+/// `edit_task:3:New` or `read_task`. Every request names the task.
+fn shape(request: &Value) -> String {
+    let (tool, a) = args(request);
+    assert_eq!(a["id"], URN, "{request}");
+    match tool {
+        "transition_task" => format!(
+            "{tool}:{}:{}",
+            a["expect_version"],
+            a["to"].as_str().unwrap()
+        ),
+        "edit_task" => format!(
+            "{tool}:{}:{}",
+            a["expect_version"],
+            a["title"].as_str().unwrap()
+        ),
+        _ => tool.to_string(),
+    }
+}
+
+fn shapes(requests: &[Value]) -> Vec<String> {
+    requests.iter().map(shape).collect()
+}
+
+#[test]
+fn stale_retry_of_a_task_update_sends_again_with_the_fresh_version() {
+    // AC2: retry, task-update.
+    let home = Home::mirrored("wb-stale-retry", "open");
+    let payload = home.update(json!({"taskId": "4", "status": "in_progress"}));
+    let (decision, requests) = home.converse(
+        TASK_UPDATE,
+        &payload,
+        vec![
+            vm(9),
+            fresh("Cut over", "open", 9),
+            ok(json!({"id": URN, "version": 10, "from": "open"})),
+        ],
+    );
+    assert_eq!(decision, Decision::Allow);
+    assert_eq!(
+        shapes(&requests),
+        [
+            "transition_task:3:in_progress",
+            "read_task",
+            "transition_task:9:in_progress"
+        ]
+    );
+    let e = home.entry();
+    assert_eq!((e.version, e.status.as_str()), (10, "in_progress"));
+    assert_eq!(e.written["status"], "in_progress");
+}
+
+#[test]
+fn stale_retry_after_an_upstream_retitle_keeps_the_title_and_the_file() {
+    // AC2: retry with an upstream retitle.
+    let home = Home::mirrored("wb-stale-retitle", "open");
+    let payload = home.update(json!({"taskId": "4", "status": "in_progress"}));
+    let (decision, requests) = home.converse(
+        TASK_UPDATE,
+        &payload,
+        vec![
+            vm(9),
+            fresh("Theirs", "open", 9),
+            ok(json!({"id": URN, "version": 10, "from": "open"})),
+        ],
+    );
+    assert_eq!(decision, Decision::Allow);
+    assert_eq!(
+        shapes(&requests),
+        [
+            "transition_task:3:in_progress",
+            "read_task",
+            "transition_task:9:in_progress"
+        ]
+    );
+    let e = home.entry();
+    assert_eq!(
+        (e.version, e.status.as_str(), e.title.as_str()),
+        (10, "in_progress", "Theirs")
+    );
+    assert!(home.list().join("4.json").exists());
+}
+
+#[test]
+fn stale_task_already_in_the_requested_state_is_allowed_with_the_fresh_version() {
+    // AC2: already in target, task-update.
+    let home = Home::mirrored("wb-stale-target", "open");
+    let payload = home.update(json!({"taskId": "4", "status": "in_progress"}));
+    let (decision, requests) = home.converse(
+        TASK_UPDATE,
+        &payload,
+        vec![vm(9), fresh("Cut over", "in_progress", 9)],
+    );
+    assert_eq!(decision, Decision::Allow);
+    assert_eq!(
+        shapes(&requests),
+        ["transition_task:3:in_progress", "read_task"]
+    );
+    let e = home.entry();
+    assert_eq!((e.version, e.status.as_str()), (9, "in_progress"));
+}
+
+#[test]
+fn stale_already_done_on_the_completed_path_keeps_the_file_and_clears_the_marker() {
+    // AC2: already done, completed path.
+    let home = Home::mirrored("wb-stale-done", "in_progress");
+    home.mark_completion();
+    let (decision, requests) = home.converse(
+        TASK_COMPLETED,
+        &home.completed("4"),
+        vec![vm(9), fresh("Cut over", "done", 9)],
+    );
+    assert_eq!(decision, Decision::Allow);
+    assert_eq!(shapes(&requests), ["transition_task:3:done", "read_task"]);
+    let e = home.entry();
+    assert_eq!((e.status.as_str(), e.version), ("done", 9));
+    assert!(home.state().pending_completions.is_empty());
+    assert!(home.list().join("4.json").exists());
+}
+
+#[test]
+fn stale_retry_on_the_completed_path_sends_done_with_the_fresh_version() {
+    // AC2: retry, completed path.
+    let home = Home::mirrored("wb-stale-complete-retry", "in_progress");
+    home.mark_completion();
+    let (decision, requests) = home.converse(
+        TASK_COMPLETED,
+        &home.completed("4"),
+        vec![
+            vm(9),
+            fresh("Cut over", "in_progress", 9),
+            ok(json!({"id": URN, "version": 10, "from": "in_progress"})),
+        ],
+    );
+    assert_eq!(decision, Decision::Allow);
+    assert_eq!(
+        shapes(&requests),
+        [
+            "transition_task:3:done",
+            "read_task",
+            "transition_task:9:done"
+        ]
+    );
+    let e = home.entry();
+    assert_eq!((e.status.as_str(), e.version), ("done", 10));
+}
+
+#[test]
+fn stale_chained_edit_is_retried_then_the_transition_chains_on() {
+    // AC2: chained sends, edit retried.
+    let home = Home::mirrored("wb-stale-chain-retry", "open");
+    let payload = home.update(json!({"taskId": "4", "subject": "New", "status": "in_progress"}));
+    let (decision, requests) = home.converse(
+        TASK_UPDATE,
+        &payload,
+        vec![
+            vm(9),
+            fresh("Cut over", "open", 9),
+            ok(json!({"id": URN, "version": 10})),
+            ok(json!({"id": URN, "version": 11, "from": "open"})),
+        ],
+    );
+    assert_eq!(decision, Decision::Allow);
+    assert_eq!(
+        shapes(&requests),
+        [
+            "edit_task:3:New",
+            "read_task",
+            "edit_task:9:New",
+            "transition_task:10:in_progress"
+        ]
+    );
+    let e = home.entry();
+    assert_eq!(
+        (e.version, e.title.as_str(), e.status.as_str()),
+        (11, "New", "in_progress")
+    );
+}
+
+#[test]
+fn stale_chained_edit_already_applied_is_skipped_and_the_transition_goes_on() {
+    // AC2: chained sends, edit satisfied.
+    let home = Home::mirrored("wb-stale-chain-satisfied", "open");
+    let payload = home.update(json!({"taskId": "4", "subject": "New", "status": "in_progress"}));
+    let (decision, requests) = home.converse(
+        TASK_UPDATE,
+        &payload,
+        vec![
+            vm(9),
+            fresh("New", "open", 9),
+            ok(json!({"id": URN, "version": 10, "from": "open"})),
+        ],
+    );
+    assert_eq!(decision, Decision::Allow);
+    assert_eq!(
+        shapes(&requests),
+        [
+            "edit_task:3:New",
+            "read_task",
+            "transition_task:9:in_progress"
+        ]
+    );
+    let e = home.entry();
+    assert_eq!(
+        (e.version, e.title.as_str(), e.status.as_str()),
+        (10, "New", "in_progress")
+    );
+}
+
+#[test]
+fn stale_mismatch_on_a_later_send_reads_once_and_retries_that_send() {
+    // AC2: a later send hits the mismatch.
+    let home = Home::mirrored("wb-stale-later", "open");
+    let payload = home.update(json!({"taskId": "4", "subject": "New", "status": "in_progress"}));
+    let (decision, requests) = home.converse(
+        TASK_UPDATE,
+        &payload,
+        vec![
+            ok(json!({"id": URN, "version": 4})),
+            vm(9),
+            fresh("New", "open", 9),
+            ok(json!({"id": URN, "version": 10, "from": "open"})),
+        ],
+    );
+    assert_eq!(decision, Decision::Allow);
+    assert_eq!(
+        shapes(&requests),
+        [
+            "edit_task:3:New",
+            "transition_task:4:in_progress",
+            "read_task",
+            "transition_task:9:in_progress"
+        ]
+    );
+    let e = home.entry();
+    assert_eq!(
+        (e.version, e.title.as_str(), e.status.as_str()),
+        (10, "New", "in_progress")
+    );
+}
+
+#[test]
+fn stale_a_refused_retry_denies_and_refreshes_without_a_second_retry() {
+    // AC2: the retry itself refused.
+    let home = Home::mirrored("wb-stale-refused-retry", "open");
+    let payload = home.update(json!({"taskId": "4", "status": "in_progress"}));
+    let (decision, requests) = home.converse(
+        TASK_UPDATE,
+        &payload,
+        vec![
+            vm(9),
+            fresh("Cut over", "open", 9),
+            vm(11),
+            fresh("Cut over", "open", 11),
+        ],
+    );
+    let reason = denied(decision);
+    assert!(reason.contains("VERSION_MISMATCH"), "{reason}");
+    assert!(reason.contains("refreshed from yaadgaar"), "{reason}");
+    assert_eq!(
+        shapes(&requests),
+        [
+            "transition_task:3:in_progress",
+            "read_task",
+            "transition_task:9:in_progress",
+            "read_task"
+        ]
+    );
+    let e = home.entry();
+    assert_eq!((e.version, e.status.as_str()), (11, "open"));
+}
+
+#[test]
+fn stale_a_retry_answered_with_no_version_denies_and_refreshes() {
+    // AC2: the retried send answers with no version.
+    let home = Home::mirrored("wb-stale-no-version", "open");
+    let payload = home.update(json!({"taskId": "4", "status": "in_progress"}));
+    let (decision, requests) = home.converse(
+        TASK_UPDATE,
+        &payload,
+        vec![
+            vm(9),
+            fresh("Cut over", "open", 9),
+            ok(json!({"id": URN})),
+            fresh("Cut over", "open", 9),
+        ],
+    );
+    let reason = denied(decision);
+    assert!(reason.contains("answered with no version"), "{reason}");
+    assert!(reason.contains("refreshed from yaadgaar"), "{reason}");
+    assert_eq!(
+        shapes(&requests),
+        [
+            "transition_task:3:in_progress",
+            "read_task",
+            "transition_task:9:in_progress",
+            "read_task"
+        ]
+    );
+    let e = home.entry();
+    assert_eq!((e.version, e.status.as_str()), (9, "open"));
+}
+
+#[test]
+fn stale_a_second_mismatch_in_the_chain_refreshes_and_starts_no_second_cycle() {
+    // AC2: one cycle per call.
+    let home = Home::mirrored("wb-stale-one-cycle", "open");
+    let payload = home.update(json!({"taskId": "4", "subject": "New", "status": "in_progress"}));
+    let (decision, requests) = home.converse(
+        TASK_UPDATE,
+        &payload,
+        vec![
+            vm(9),
+            fresh("Cut over", "open", 9),
+            ok(json!({"id": URN, "version": 10})),
+            vm(12),
+            fresh("New", "open", 12),
+        ],
+    );
+    let reason = denied(decision);
+    assert!(reason.contains("refreshed from yaadgaar"), "{reason}");
+    assert_eq!(
+        shapes(&requests),
+        [
+            "edit_task:3:New",
+            "read_task",
+            "edit_task:9:New",
+            "transition_task:10:in_progress",
+            "read_task"
+        ]
+    );
+    assert_eq!(home.entry().version, 12);
+}
+
+#[test]
+fn stale_an_unreachable_retry_denies_and_leaves_the_state_alone() {
+    // AC2: failure, retry unreachable (the gateway stops after two answers).
+    let home = Home::mirrored("wb-stale-unreachable", "open");
+    let payload = home.update(json!({"taskId": "4", "status": "in_progress"}));
+    let (decision, requests) = home.converse(
+        TASK_UPDATE,
+        &payload,
+        vec![vm(9), fresh("Cut over", "open", 9)],
+    );
+    let reason = denied(decision);
+    assert!(reason.contains("could not reach yaadgaar"), "{reason}");
+    assert_eq!(
+        shapes(&requests),
+        ["transition_task:3:in_progress", "read_task"]
+    );
+    let e = home.entry();
+    assert_eq!((e.version, e.status.as_str()), (3, "open"));
+}
+
+#[test]
+fn stale_a_budget_below_the_retry_cost_skips_the_retry_and_refreshes() {
+    // AC2: budget too small, retry skipped (9 s < (1 + 1) x 5 s).
+    let home = Home::mirrored("wb-stale-budget-small", "open");
+    let payload = home.update(json!({"taskId": "4", "status": "in_progress"}));
+    let (decision, requests) = home.converse_within(
+        TASK_UPDATE,
+        &payload,
+        vec![vm(9), fresh("Cut over", "open", 9)],
+        Duration::from_secs(9),
+    );
+    let reason = denied(decision);
+    assert!(reason.contains("refreshed from yaadgaar"), "{reason}");
+    assert_eq!(
+        shapes(&requests),
+        ["transition_task:3:in_progress", "read_task"]
+    );
+    let e = home.entry();
+    assert_eq!((e.version, e.status.as_str()), (9, "open"));
+}
+
+#[test]
+fn stale_a_small_budget_still_allows_when_nothing_is_left_to_resend() {
+    // AC2: budget too small, nothing to resend (k = 0 needs no budget).
+    let home = Home::mirrored("wb-stale-budget-nothing", "open");
+    let payload = home.update(json!({"taskId": "4", "status": "in_progress"}));
+    let (decision, requests) = home.converse_within(
+        TASK_UPDATE,
+        &payload,
+        vec![vm(9), fresh("Cut over", "in_progress", 9)],
+        Duration::from_secs(9),
+    );
+    assert_eq!(decision, Decision::Allow);
+    assert_eq!(
+        shapes(&requests),
+        ["transition_task:3:in_progress", "read_task"]
+    );
+    let e = home.entry();
+    assert_eq!((e.version, e.status.as_str()), (9, "in_progress"));
+}
+
+#[test]
+fn stale_a_budget_below_one_deadline_still_allows_when_nothing_is_left_to_resend() {
+    // AC2: budget below one deadline (4 s < 5 s), nothing to resend (k = 0 needs no budget).
+    let home = Home::mirrored("wb-stale-budget-below-deadline", "open");
+    let payload = home.update(json!({"taskId": "4", "status": "in_progress"}));
+    let (decision, requests) = home.converse_within(
+        TASK_UPDATE,
+        &payload,
+        vec![vm(9), fresh("Cut over", "in_progress", 9)],
+        Duration::from_secs(4),
+    );
+    assert_eq!(decision, Decision::Allow);
+    assert_eq!(
+        shapes(&requests),
+        ["transition_task:3:in_progress", "read_task"]
+    );
+    let e = home.entry();
+    assert_eq!((e.version, e.status.as_str()), (9, "in_progress"));
+}
+
+#[test]
+fn stale_a_budget_below_one_deadline_still_allows_an_already_done_completion() {
+    // AC2: budget below one deadline, already done on the completed path (k = 0).
+    let home = Home::mirrored("wb-stale-budget-below-deadline-done", "in_progress");
+    home.mark_completion();
+    let (decision, requests) = home.converse_within(
+        TASK_COMPLETED,
+        &home.completed("4"),
+        vec![vm(9), fresh("Cut over", "done", 9)],
+        Duration::from_secs(4),
+    );
+    assert_eq!(decision, Decision::Allow);
+    assert_eq!(shapes(&requests), ["transition_task:3:done", "read_task"]);
+    let e = home.entry();
+    assert_eq!((e.status.as_str(), e.version), ("done", 9));
+}
+
+#[test]
+fn stale_the_budget_is_sixty_seconds_and_covers_five_calls() {
+    // AC2: the constant.
+    assert_eq!(super::BUDGET, Duration::from_secs(60));
+    assert!(super::BUDGET >= 5 * crate::hook::session_start::DEADLINE);
+}
+
+// Triangulation: different inputs, expected values from the criterion text.
+
+#[test]
+fn stale_retry_chains_whatever_fresh_version_the_read_returns() {
+    // AC2: triangulates "retry, task-update" (fresh version 20, not 9).
+    let home = Home::mirrored("wb-stale-tri-version", "open");
+    let payload = home.update(json!({"taskId": "4", "status": "in_progress"}));
+    let (decision, requests) = home.converse(
+        TASK_UPDATE,
+        &payload,
+        vec![
+            vm(20),
+            fresh("Cut over", "open", 20),
+            ok(json!({"id": URN, "version": 21, "from": "open"})),
+        ],
+    );
+    assert_eq!(decision, Decision::Allow);
+    assert_eq!(
+        shapes(&requests),
+        [
+            "transition_task:3:in_progress",
+            "read_task",
+            "transition_task:20:in_progress"
+        ]
+    );
+    assert_eq!(home.entry().version, 21);
+}
+
+#[test]
+fn stale_an_edit_already_applied_alone_sends_nothing_more() {
+    // AC2: triangulates "already in target" for an edit (title Other).
+    let home = Home::mirrored("wb-stale-tri-edit", "open");
+    let payload = home.update(json!({"taskId": "4", "subject": "Other"}));
+    let (decision, requests) = home.converse(
+        TASK_UPDATE,
+        &payload,
+        vec![vm(14), fresh("Other", "open", 14)],
+    );
+    assert_eq!(decision, Decision::Allow);
+    assert_eq!(shapes(&requests), ["edit_task:3:Other", "read_task"]);
+    let e = home.entry();
+    assert_eq!((e.version, e.title.as_str()), (14, "Other"));
+}
+
+#[test]
+fn stale_a_budget_of_fifteen_seconds_pays_for_one_retried_send() {
+    // AC2: triangulates the budget gate: 15 s >= (1 + 1) x 5 s.
+    let home = Home::mirrored("wb-stale-tri-budget-15", "open");
+    let payload = home.update(json!({"taskId": "4", "status": "in_progress"}));
+    let (decision, requests) = home.converse_within(
+        TASK_UPDATE,
+        &payload,
+        vec![
+            vm(9),
+            fresh("Cut over", "open", 9),
+            ok(json!({"id": URN, "version": 10, "from": "open"})),
+        ],
+        Duration::from_secs(15),
+    );
+    assert_eq!(decision, Decision::Allow);
+    assert_eq!(
+        shapes(&requests),
+        [
+            "transition_task:3:in_progress",
+            "read_task",
+            "transition_task:9:in_progress"
+        ]
+    );
+    assert_eq!(home.entry().version, 10);
+}
+
+#[test]
+fn stale_two_resends_need_three_deadlines_so_fourteen_seconds_skip_the_retry() {
+    // AC2: triangulates the gate for k = 2: 14 s < (2 + 1) x 5 s.
+    let home = Home::mirrored("wb-stale-tri-k2-skip", "open");
+    let payload = home.update(json!({"taskId": "4", "subject": "New", "status": "in_progress"}));
+    let (decision, requests) = home.converse_within(
+        TASK_UPDATE,
+        &payload,
+        vec![vm(9), fresh("Cut over", "open", 9)],
+        Duration::from_secs(14),
+    );
+    let reason = denied(decision);
+    assert!(reason.contains("refreshed from yaadgaar"), "{reason}");
+    assert_eq!(shapes(&requests), ["edit_task:3:New", "read_task"]);
+    let e = home.entry();
+    assert_eq!((e.version, e.status.as_str()), (9, "open"));
+}
+
+#[test]
+fn stale_two_resends_run_when_twenty_seconds_cover_three_deadlines() {
+    // AC2: triangulates the gate for k = 2: 20 s >= (2 + 1) x 5 s.
+    let home = Home::mirrored("wb-stale-tri-k2-run", "open");
+    let payload = home.update(json!({"taskId": "4", "subject": "New", "status": "in_progress"}));
+    let (decision, requests) = home.converse_within(
+        TASK_UPDATE,
+        &payload,
+        vec![
+            vm(9),
+            fresh("Cut over", "open", 9),
+            ok(json!({"id": URN, "version": 10})),
+            ok(json!({"id": URN, "version": 11, "from": "open"})),
+        ],
+        Duration::from_secs(20),
+    );
+    assert_eq!(decision, Decision::Allow);
+    assert_eq!(
+        shapes(&requests),
+        [
+            "edit_task:3:New",
+            "read_task",
+            "edit_task:9:New",
+            "transition_task:10:in_progress"
+        ]
+    );
+    assert_eq!(home.entry().version, 11);
+}
+
+#[path = "write_back_refusal.rs"]
+mod refusal;

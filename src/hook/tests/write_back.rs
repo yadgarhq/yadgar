@@ -1308,6 +1308,34 @@ fn stale_an_edit_already_applied_alone_sends_nothing_more() {
 }
 
 #[test]
+fn stale_title_retry_on_a_task_closed_upstream_stores_the_fresh_status() {
+    // Review of #143 (mutant M11): the retry cycle copies the fresh status
+    // into the entry. Without that copy the entry keeps `open` for a task
+    // another session closed, and a later `in_progress` would reopen it.
+    let home = Home::mirrored("wb-stale-title-closed", "open");
+    let payload = home.update(json!({"taskId": "4", "subject": "New"}));
+    let (decision, requests) = home.converse(
+        TASK_UPDATE,
+        &payload,
+        vec![
+            vm(9),
+            fresh("Cut over", "done", 9),
+            ok(json!({"id": URN, "version": 10})),
+        ],
+    );
+    assert_eq!(decision, Decision::Allow);
+    assert_eq!(
+        shapes(&requests),
+        ["edit_task:3:New", "read_task", "edit_task:9:New"]
+    );
+    let e = home.entry();
+    assert_eq!(
+        (e.version, e.title.as_str(), e.status.as_str()),
+        (10, "New", "done")
+    );
+}
+
+#[test]
 fn stale_a_budget_of_fifteen_seconds_pays_for_one_retried_send() {
     // AC2: triangulates the budget gate: 15 s >= (1 + 1) x 5 s.
     let home = Home::mirrored("wb-stale-tri-budget-15", "open");

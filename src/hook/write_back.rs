@@ -46,7 +46,11 @@
 //! `written` describes a file that never existed. Car 4 must confirm in
 //! `PostToolUse` (`tool_response.success`), or keep the pre-edit value as a
 //! second accepted `written`, and the diff backstop must never trust
-//! `written` alone.
+//! `written` alone. The stale-version Satisfied path adds a case: the hook
+//! stores the fresh version for a value another writer set. If the permission
+//! check then denies the `TaskUpdate`, the file differs from `written` while
+//! the versions are equal, and a car 4 write-back of that divergence would
+//! revert the other writer's change.
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};

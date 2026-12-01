@@ -434,7 +434,12 @@ gains one line with the counts, or the reason the list was not synced.
 An agent's edit to a mirrored task is written back to yaadgaar before it lands:
 `yaadgaar hook task-update` (`PreToolUse`, matcher `TaskUpdate`) sends a subject
 edit as `edit_task` and a `pending`/`in_progress` change as `transition_task`,
-with the version last seen, and refuses (exit 2) what yaadgaar does not take. A
+with the version last seen. When yaadgaar refuses a send with
+`VERSION_MISMATCH:`, the hook reads the task once. It allows with no further
+call when the task already holds the change. It retries once with the fresh
+version when the field the send changes still holds the mirrored value.
+Otherwise it refreshes the file from yaadgaar and refuses (exit 2), as it does
+for every other refusal. A
 completion is closed by `yaadgaar hook task-completed` (`TaskCompleted`), and
 only when the same session's same prompt marked it through `task-update` within
 `completion_ttl_secs` (default 600). A state file or `harness.json` that cannot

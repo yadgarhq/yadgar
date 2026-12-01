@@ -212,3 +212,350 @@ fn a_same_status_task_update_sends_nothing_to_yaadgaar() {
     let c = apply("open", json!({"taskId": "4", "activeForm": "Looking"}));
     assert_eq!((c.title, c.to, c.complete), (None, None, false));
 }
+
+// ---- AC1: version_mismatch and after_mismatch (yaadgaar #579 item 3) ----
+
+const STALE_URN: &str = "yadgar:task:a";
+
+fn stale_fresh(title: &str, status: &str, version: u64) -> Value {
+    json!({
+        "id": STALE_URN,
+        "number": 7,
+        "title": title,
+        "status": status,
+        "version": version,
+    })
+}
+
+fn stale_verdict(stale_status: &str, fresh: &Value, tool: &str, args: Value) -> Stale {
+    after_mismatch(&entry(stale_status), STALE_URN, fresh, tool, &args)
+}
+
+#[test]
+fn stale_version_mismatch_true_for_the_leading_token_after_the_tool_prefix() {
+    // AC1: the gateway's own VERSION_MISMATCH text on a transition is true.
+    assert!(version_mismatch(
+        "transition_task: VERSION_MISMATCH: the task was at version 4 when read, not the \
+         expect_version 1 this transition names; nothing was written."
+    ));
+    // AC1: edit_task: VERSION_MISMATCH: x is true.
+    assert!(version_mismatch("edit_task: VERSION_MISMATCH: x"));
+    // AC1 triangulation: any other tool prefix with the token is true too.
+    assert!(version_mismatch("read_task: VERSION_MISMATCH: other"));
+}
+
+#[test]
+fn stale_version_mismatch_false_for_other_refusals() {
+    // AC1: lowercase text is not the token.
+    assert!(!version_mismatch(
+        "transition_task: version mismatch: expected 3, have 9"
+    ));
+    // AC1: another reason token with MISMATCH in it is not the token.
+    assert!(!version_mismatch(
+        "transition_task: PATCH_COUNT_MISMATCH: x"
+    ));
+    // AC1: the token not leading the text is not the token.
+    assert!(!version_mismatch(
+        "transition_task: illegal move (VERSION_MISMATCH)"
+    ));
+    // AC1 triangulation: a later ": " does not count, only the first split.
+    assert!(!version_mismatch("edit_task: note: VERSION_MISMATCH: x"));
+    // AC1 triangulation: case matters.
+    assert!(!version_mismatch("edit_task: Version_Mismatch: x"));
+}
+
+#[test]
+fn stale_version_mismatch_false_at_the_boundaries() {
+    // AC1: no colon after the token.
+    assert!(!version_mismatch("transition_task: VERSION_MISMATCH"));
+    // AC1: no "<tool>: " prefix, so the token is not after the first ": ".
+    assert!(!version_mismatch("VERSION_MISMATCH: x"));
+    // AC1: empty text.
+    assert!(!version_mismatch(""));
+}
+
+#[test]
+fn stale_transition_retries_when_the_status_still_equals_the_stale_one() {
+    let args = json!({"to": "in_progress"});
+    // AC1: stale open, fresh open, v9 -> Retry.
+    assert_eq!(
+        stale_verdict(
+            "open",
+            &stale_fresh("Cut over", "open", 9),
+            "transition_task",
+            args.clone()
+        ),
+        Stale::Retry
+    );
+    // AC1: only the status is compared; a moved title still retries.
+    assert_eq!(
+        stale_verdict(
+            "open",
+            &stale_fresh("Theirs", "open", 9),
+            "transition_task",
+            args
+        ),
+        Stale::Retry
+    );
+    // AC1 triangulation: a different target and stale status.
+    assert_eq!(
+        stale_verdict(
+            "blocked",
+            &stale_fresh("Cut over", "blocked", 12),
+            "transition_task",
+            json!({"to": "open"})
+        ),
+        Stale::Retry
+    );
+}
+
+#[test]
+fn stale_transition_is_satisfied_when_fresh_already_holds_the_target() {
+    // AC1: fresh already in_progress.
+    assert_eq!(
+        stale_verdict(
+            "open",
+            &stale_fresh("Cut over", "in_progress", 9),
+            "transition_task",
+            json!({"to": "in_progress"})
+        ),
+        Stale::Satisfied
+    );
+    // AC1 triangulation: another target value.
+    assert_eq!(
+        stale_verdict(
+            "open",
+            &stale_fresh("Cut over", "blocked", 9),
+            "transition_task",
+            json!({"to": "blocked"})
+        ),
+        Stale::Satisfied
+    );
+}
+
+#[test]
+fn stale_transition_conflicts_when_the_status_moved_elsewhere() {
+    // AC1: stale open, fresh blocked, asking in_progress.
+    assert_eq!(
+        stale_verdict(
+            "open",
+            &stale_fresh("Cut over", "blocked", 9),
+            "transition_task",
+            json!({"to": "in_progress"})
+        ),
+        Stale::Conflict
+    );
+    // AC1 triangulation: stale open, fresh done, asking blocked.
+    assert_eq!(
+        stale_verdict(
+            "open",
+            &stale_fresh("Cut over", "done", 9),
+            "transition_task",
+            json!({"to": "blocked"})
+        ),
+        Stale::Conflict
+    );
+}
+
+#[test]
+fn stale_transition_to_done_from_in_progress() {
+    let args = json!({"to": "done"});
+    // AC1: Satisfied / Retry / Conflict respectively.
+    assert_eq!(
+        stale_verdict(
+            "in_progress",
+            &stale_fresh("Cut over", "done", 9),
+            "transition_task",
+            args.clone()
+        ),
+        Stale::Satisfied
+    );
+    assert_eq!(
+        stale_verdict(
+            "in_progress",
+            &stale_fresh("Cut over", "in_progress", 9),
+            "transition_task",
+            args.clone()
+        ),
+        Stale::Retry
+    );
+    assert_eq!(
+        stale_verdict(
+            "in_progress",
+            &stale_fresh("Cut over", "dropped", 9),
+            "transition_task",
+            args
+        ),
+        Stale::Conflict
+    );
+}
+
+#[test]
+fn stale_edit_compares_only_the_title() {
+    let args = json!({"title": "New"});
+    // AC1: Retry / Satisfied / Conflict / Retry respectively.
+    assert_eq!(
+        stale_verdict(
+            "open",
+            &stale_fresh("Cut over", "open", 9),
+            "edit_task",
+            args.clone()
+        ),
+        Stale::Retry
+    );
+    assert_eq!(
+        stale_verdict(
+            "open",
+            &stale_fresh("New", "open", 9),
+            "edit_task",
+            args.clone()
+        ),
+        Stale::Satisfied
+    );
+    assert_eq!(
+        stale_verdict(
+            "open",
+            &stale_fresh("Theirs", "open", 9),
+            "edit_task",
+            args.clone()
+        ),
+        Stale::Conflict
+    );
+    assert_eq!(
+        stale_verdict(
+            "open",
+            &stale_fresh("Cut over", "blocked", 9),
+            "edit_task",
+            args
+        ),
+        Stale::Retry
+    );
+    // AC1 triangulation: another requested title.
+    let other = json!({"title": "Renamed"});
+    assert_eq!(
+        stale_verdict(
+            "open",
+            &stale_fresh("Renamed", "in_progress", 10),
+            "edit_task",
+            other.clone()
+        ),
+        Stale::Satisfied
+    );
+    assert_eq!(
+        stale_verdict(
+            "open",
+            &stale_fresh("Cut over", "open", 10),
+            "edit_task",
+            other
+        ),
+        Stale::Retry
+    );
+}
+
+#[test]
+fn stale_untrusted_fresh_answers_conflict() {
+    let args = json!({"to": "in_progress"});
+    let mut other_id = stale_fresh("Cut over", "open", 9);
+    other_id["id"] = json!("yadgar:task:b");
+    let mut no_status = stale_fresh("Cut over", "open", 9);
+    no_status.as_object_mut().unwrap().remove("status");
+    let mut no_number = stale_fresh("Cut over", "open", 9);
+    no_number.as_object_mut().unwrap().remove("number");
+    let mut string_version = stale_fresh("Cut over", "open", 9);
+    string_version["version"] = json!("9");
+    // AC1 triangulation: a negative version is not unsigned.
+    let mut negative_version = stale_fresh("Cut over", "open", 9);
+    negative_version["version"] = json!(-9);
+    // AC1 triangulation: a string number is not an integer.
+    let mut string_number = stale_fresh("Cut over", "open", 9);
+    string_number["number"] = json!("7");
+    // AC1 triangulation: a non-string title.
+    let mut numeric_title = stale_fresh("Cut over", "open", 9);
+    numeric_title["title"] = json!(5);
+    // AC1 triangulation: no id at all.
+    let mut no_id = stale_fresh("Cut over", "open", 9);
+    no_id.as_object_mut().unwrap().remove("id");
+    for (name, fresh) in [
+        ("other id", other_id),
+        ("no status", no_status),
+        ("no number", no_number),
+        ("string version", string_version),
+        ("negative version", negative_version),
+        ("string number", string_number),
+        ("numeric title", numeric_title),
+        ("no id", no_id),
+        ("null", Value::Null),
+        ("array", json!([])),
+    ] {
+        // AC1: every one of these is a Conflict.
+        assert_eq!(
+            stale_verdict("open", &fresh, "transition_task", args.clone()),
+            Stale::Conflict,
+            "{name}"
+        );
+    }
+    // AC1 triangulation: the same checks apply to edit_task.
+    assert_eq!(
+        stale_verdict("open", &Value::Null, "edit_task", json!({"title": "New"})),
+        Stale::Conflict
+    );
+}
+
+#[test]
+fn stale_unusable_tool_or_args_conflict() {
+    let fresh = stale_fresh("Cut over", "open", 9);
+    // AC1: read_task is not a send.
+    assert_eq!(
+        stale_verdict("open", &fresh, "read_task", json!({})),
+        Stale::Conflict
+    );
+    // AC1: transition_task without "to".
+    assert_eq!(
+        stale_verdict("open", &fresh, "transition_task", json!({})),
+        Stale::Conflict
+    );
+    // AC1: edit_task with a non-string title.
+    assert_eq!(
+        stale_verdict("open", &fresh, "edit_task", json!({"title": 5})),
+        Stale::Conflict
+    );
+    // AC1 triangulation: transition_task with a non-string "to"; edit_task
+    // without a title; an unknown tool.
+    assert_eq!(
+        stale_verdict("open", &fresh, "transition_task", json!({"to": 3})),
+        Stale::Conflict
+    );
+    assert_eq!(
+        stale_verdict("open", &fresh, "edit_task", json!({})),
+        Stale::Conflict
+    );
+    assert_eq!(
+        stale_verdict("open", &fresh, "create_task", json!({"title": "Cut over"})),
+        Stale::Conflict
+    );
+}
+
+#[test]
+fn stale_a_fresh_answer_for_another_task_never_retries_or_is_satisfied() {
+    // AC1 property: whatever the fresh status or title, an id other than the
+    // urn gives Conflict, for both tools.
+    let sends = [
+        ("transition_task", json!({"to": "in_progress"})),
+        ("transition_task", json!({"to": "open"})),
+        ("edit_task", json!({"title": "New"})),
+        ("edit_task", json!({"title": "Cut over"})),
+    ];
+    for (tool, args) in &sends {
+        for status in ["open", "in_progress", "blocked", "done", "dropped"] {
+            for title in ["Cut over", "New", "Theirs"] {
+                let mut fresh = stale_fresh(title, status, 9);
+                fresh["id"] = json!("yadgar:task:b");
+                assert_eq!(
+                    stale_verdict("open", &fresh, tool, args.clone()),
+                    Stale::Conflict,
+                    "{tool} {args} {status} {title}"
+                );
+            }
+        }
+    }
+}

@@ -14,7 +14,12 @@
 //!   closes the task when it finds that marker for the same `prompt_id`;
 //! - `deleted`, a description or metadata edit, and a dependency edge are
 //!   refused: the first would drop a mirror silently, the next two carry the
-//!   URN, and yaadgaar has no edges to mirror.
+//!   URN, and yaadgaar has no edges to mirror;
+//! - a send that yaadgaar refuses with `VERSION_MISMATCH:` is read once and
+//!   then retried with the fresh version, only when the field it changes
+//!   still holds the mirrored value ([`after_mismatch`]). A task that already
+//!   holds the requested value needs no send. A field that moved upstream, or
+//!   an answer that cannot be trusted, is a conflict.
 
 use serde_json::Value;
 
@@ -178,6 +183,59 @@ pub fn decide(entry: &Entry, file: &Value, input: &Value) -> Verdict {
         complete,
         expected,
     })
+}
+
+/// What a send that yaadgaar refused with `VERSION_MISMATCH:` does, once
+/// `read_task` has answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stale {
+    /// The fresh task already holds what the send asks for: send nothing.
+    Satisfied,
+    /// The field the send changes still holds the stale entry's value: send
+    /// it again with the fresh version.
+    Retry,
+    /// Someone else changed that field, or the answer cannot be trusted.
+    Conflict,
+}
+
+/// True when *refusal*, a `Fault::Refused` text of the form `<tool>: <text>`,
+/// carries the `VERSION_MISMATCH` reason token right after the tool name.
+pub fn version_mismatch(refusal: &str) -> bool {
+    refusal
+        .split_once(": ")
+        .is_some_and(|(_, text)| text.starts_with("VERSION_MISMATCH:"))
+}
+
+/// The [`Stale`] verdict for one send (*tool*, *args*) of the mirrored task
+/// *urn*, whose stale state entry is *stale*, given the `read_task` answer
+/// *fresh*. Only the field the send changes is compared.
+pub fn after_mismatch(stale: &Entry, urn: &str, fresh: &Value, tool: &str, args: &Value) -> Stale {
+    let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_string);
+    let trusted = fresh.get("id").and_then(Value::as_str) == Some(urn)
+        && fresh.get("number").is_some_and(Value::is_i64)
+        && fresh.get("version").is_some_and(Value::is_u64);
+    let (key, old) = match tool {
+        "transition_task" => ("status", stale.status.as_str()),
+        "edit_task" => ("title", stale.title.as_str()),
+        _ => return Stale::Conflict,
+    };
+    let (Some(held), Some(_), Some(_), true) = (
+        text(fresh, key),
+        text(fresh, "title"),
+        text(fresh, "status"),
+        trusted,
+    ) else {
+        return Stale::Conflict;
+    };
+    let wanted = match tool {
+        "transition_task" => text(args, "to"),
+        _ => text(args, "title"),
+    };
+    match wanted {
+        Some(w) if held == w => Stale::Satisfied,
+        Some(_) if held == old => Stale::Retry,
+        _ => Stale::Conflict,
+    }
 }
 
 fn is_empty_object(v: &Value) -> bool {

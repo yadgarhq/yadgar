@@ -15,7 +15,9 @@ use crate::proxy::{Outcome, ToolCaller};
 /// Why one call did not land.
 pub(super) enum Fault {
     /// yaadgaar answered and refused (`isError: true`): a stale version or an
-    /// illegal move. The file is refreshed from yaadgaar.
+    /// illegal move. A stale version is read once and then retried, or allowed
+    /// with no refresh when the task already holds the value. Any other
+    /// refusal refreshes the file from yaadgaar.
     Refused(String),
     /// No answer, or not one about the task. Nothing is refreshed.
     Unreachable(String),

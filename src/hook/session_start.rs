@@ -12,10 +12,12 @@
 //! moves only the projects yaadgaar holds; every other project keeps its own
 //! ledger. THE GATEWAY'S PROJECT REGISTRY IS THE SCOPE: a session whose
 //! directory names no project, or names one the gateway answers is not
-//! registered (`error.data.reason` `PROJECT_UNRESOLVABLE`,
-//! `PROJECT_UNREGISTERED_ORG` or `PROJECT_UNREGISTERED_PERSONAL` on a 400),
-//! gets NO OUTPUT AT ALL. Only a registered project gets the list and the line
-//! saying its tasks live in yaadgaar.
+//! registered (`error.data.reason` `PROJECT_UNRESOLVABLE` or
+//! `PROJECT_UNREGISTERED_ORG` on a 400), gets NO OUTPUT AT ALL. One exception:
+//! `PROJECT_UNREGISTERED_PERSONAL` means the session sent a private `local/`
+//! path, so it gets ONE line naming `yaadgaar project create` (ADR-1767), and
+//! still no list. Only a registered project gets the list and the line saying
+//! its tasks live in yaadgaar.
 //!
 //! ## What reaches the agent
 //!
@@ -137,6 +139,9 @@ pub enum Failure {
     /// so the session is out of scope and the hook prints nothing.
     #[error("the gateway registers no project for this workspace")]
     Unregistered,
+    /// [`Failure::Unregistered`] for a private path: the one hint line instead.
+    #[error("the gateway holds no private project for this workspace")]
+    UnregisteredPersonal,
 }
 
 /// The JSON object Claude Code reads from a SessionStart hook's stdout.
@@ -215,7 +220,10 @@ fn page<R: serde::de::DeserializeOwned>(
         Outcome::Rejected(reqwest::StatusCode::BAD_REQUEST, _, Some(reason))
             if OUT_OF_SCOPE.contains(&reason.as_str()) =>
         {
-            return Err(Failure::Unregistered)
+            return Err(match reason.as_str() {
+                "PROJECT_UNREGISTERED_PERSONAL" => Failure::UnregisteredPersonal,
+                _ => Failure::Unregistered,
+            })
         }
         Outcome::Rejected(reqwest::StatusCode::UNAUTHORIZED, ..) => {
             return Err(Failure::Gateway(
@@ -263,10 +271,12 @@ fn page<R: serde::de::DeserializeOwned>(
 /// The context text, from everything the process read, or `None` when this
 /// session is out of scope and the hook prints nothing.
 ///
-/// Every input is a PARAMETER — the payload, the config, the process's working
-/// directory — so no test reads the real config or calls the live gateway.
-/// The working directory is the payload's `cwd` (the session's directory, per
-/// the hook contract), falling back to the process's own.
+/// The payload, the config and the process's working directory are
+/// parameters. The working directory is the payload's `cwd` (the session's
+/// directory, per the hook contract), falling back to the process's own. This
+/// wrapper alone reads the process: its environment and the real config dir,
+/// [`crate::config::base_dir`], for the not-logged-in branch. Tests call
+/// [`context_text_in`] and inject both.
 ///
 /// THE PROJECT IS RESOLVED BEFORE THE LOGIN IS LOOKED AT, so a person who never
 /// logged in gets no notice in a directory that names no project.
@@ -282,11 +292,16 @@ pub fn context_text(
         process_cwd,
         deadline,
         &crate::harness::Env::from_process(),
+        &crate::config::base_dir(),
     )
 }
 
 /// [`context_text`], with the process environment the harness adapter reads
 /// handed in, so a test never reads the real one (or the real `~/.claude`).
+///
+/// *unloaded_dir* is the config dir the config was looked for in. It is read
+/// ONLY when no config loaded: for the project map, and to name the dir in a
+/// notice. A loaded config's own [`Config::dir`] is used otherwise.
 ///
 /// A listing that loaded gets the banner, then AT MOST ONE harness part
 /// ([`crate::harness::adapter::session_line`]): one line, or two when the
@@ -298,6 +313,7 @@ pub fn context_text_in(
     process_cwd: Option<PathBuf>,
     deadline: Duration,
     env: &crate::harness::Env,
+    unloaded_dir: &Path,
 ) -> Option<String> {
     let payload = payload.ok();
     let cwd = payload
@@ -305,14 +321,14 @@ pub fn context_text_in(
         .and_then(|p| p.get("cwd").and_then(Value::as_str).map(PathBuf::from))
         .or(process_cwd)
         .unwrap_or_default();
-    crate::project::derive(&cwd)?;
+    // The project map lives in the config dir: the loaded config's own, else
+    // the one it was looked for in.
+    let config_dir = config.as_ref().map_or(unloaded_dir, Config::dir);
+    crate::project::derive(&cwd, config_dir)?;
     let config = match config {
         Ok(config) => config,
         Err(ConfigError::Missing) => return Some(notice(&Failure::NotLoggedIn)),
-        Err(_) => {
-            let dir = shown(&crate::config::base_dir());
-            return Some(notice(&Failure::BadConfig(dir)));
-        }
+        Err(_) => return Some(notice(&Failure::BadConfig(shown(unloaded_dir)))),
     };
     // TWICE THE DEADLINE, so the listing's own deadline always fires first and
     // a blackholed gateway reads as "did not answer", not as "unreachable".
@@ -342,10 +358,17 @@ pub fn context_text_in(
     // engine's input, not a write to the harness list.
     let answer = match &listed {
         Ok(_) => Some(crate::registry::Answer::Registered),
-        Err(Failure::Unregistered) => Some(crate::registry::Answer::NotRegistered),
+        Err(Failure::Unregistered | Failure::UnregisteredPersonal) => {
+            Some(crate::registry::Answer::NotRegistered)
+        }
         Err(_) => None,
     };
-    crate::registry::record(env, &project, answer);
+    // Filed under the ENGINE'S key, not the one sent: for a mapped repository
+    // the gateway is asked about `local/<uuid>/owner/repo`, while the engine
+    // looks for `owner/repo` (ADR-1767, `crate::registry`).
+    if let Some(key) = crate::project::engine_key(&cwd) {
+        crate::registry::record(env, &key, answer);
+    }
     match listed {
         Ok(listing) => {
             let tasks: Vec<_> = listing.rows.iter().map(Row::task).collect();
@@ -367,58 +390,9 @@ pub fn context_text_in(
             Some(text)
         }
         Err(Failure::Unregistered) => None,
+        Err(Failure::UnregisteredPersonal) => Some(render::PERSONAL_HINT.to_string()),
         Err(failure) => Some(notice(&failure)),
     }
-}
-
-/// How long the read of the done and dropped tasks may take (#460).
-///
-/// SHORT, because the sync holds its list lock while it waits, and a
-/// write-back hook waits at most two seconds for that lock. The listing
-/// before it has already warmed the gateway's cold path. A timeout keeps
-/// every file, as any failed read does.
-const CLOSED_DEADLINE: Duration = Duration::from_secs(4); // ADR-0569-EXCEPTION(CC): bounds a read made while the sync holds its list lock; coupled to the warm gateway path, stated above.
-
-/// One row of the done and dropped listing: what the sync needs to delete a
-/// stale record, and the status the row really carries.
-#[derive(Deserialize)]
-struct ClosedRow {
-    number: i64,
-    #[serde(default)]
-    id: Option<Value>,
-    #[serde(default)]
-    status: Option<String>,
-}
-
-/// The done and dropped tasks a listing for *project* holds, for the harness
-/// sync (#460).
-///
-/// ITS OWN CLIENT AND RUNTIME: the listing's runtime is gone by now, and a
-/// connection pooled on it would be dead. Keyed by URN alone: a task id is
-/// unique across every project, so a URN in this set names exactly one task
-/// that is done or dropped, wherever it lives. Only a row whose own status is
-/// done or dropped counts, whatever `statuses` the gateway honoured. A listing
-/// that stopped early is still a true answer for every row it holds.
-fn closed(
-    config: &Config,
-    cwd: &Path,
-    project: &str,
-    deadline: Duration,
-) -> Result<crate::harness::sync::Closed, String> {
-    let client = crate::trust::client(config.ca_pem(), Some(deadline * 2))
-        .map_err(|e| printable(&e.to_string()))?;
-    let caller = ToolCaller::for_project(client, config.clone(), cwd, project);
-    let read = async {
-        tokio::time::timeout(deadline, pages::<ClosedRow>(&caller, &["done", "dropped"]))
-            .await
-            .unwrap_or(Err(Failure::TimedOut(deadline.as_secs())))
-    };
-    let (rows, _) = block_on_bounded(read).map_err(|f| f.to_string())?;
-    Ok(rows
-        .into_iter()
-        .filter(|r| matches!(r.status.as_deref(), Some("done" | "dropped")))
-        .filter_map(|r| Some((r.id?.as_str()?.to_string(), r.number)))
-        .collect())
 }
 
 /// Run *work* on a runtime of its own, and leave without waiting for it.
@@ -459,6 +433,10 @@ pub fn panicked(what: &str) -> String {
     let failure = Failure::Gateway(format!("the hook failed ({})", printable(what)));
     hook_output(&notice(&failure))
 }
+
+#[path = "session_start/closed.rs"]
+mod closed;
+use closed::{closed, CLOSED_DEADLINE};
 
 #[path = "session_start/render.rs"]
 mod render;

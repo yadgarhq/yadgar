@@ -153,7 +153,7 @@ fn a_project_id_file_overrides_the_remote_outright() {
 
     // Found by WALKING UP, from a directory two levels below the file.
     assert_eq!(
-        derive(&deep).as_deref(),
+        derive(&deep, &root.join("no-config")).as_deref(),
         Some("sentinel/override-not-derivable")
     );
     std::fs::remove_dir_all(&root).ok();
@@ -184,7 +184,7 @@ fn an_empty_project_id_file_falls_through_to_the_remote_rather_than_being_skippe
     assert_eq!(project_id_file(&inner).as_deref(), Some(""));
     // So the ancestor is never consulted, and with no git remote under the
     // temp directory the answer is nothing at all.
-    assert_eq!(derive(&inner), None);
+    assert_eq!(derive(&inner, &root.join("no-config")), None);
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -204,7 +204,7 @@ fn a_directory_with_no_file_and_no_remote_names_itself_nothing() {
     // a real one. The scratch directory has no `.yadgar/project-id`; it sits
     // under the system temp directory, which is not a git repository.
     let dir = crate::testserver::scratch_dir("project-none");
-    assert_eq!(derive(&dir), None);
+    assert_eq!(derive(&dir, &dir.join("no-config")), None);
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -427,7 +427,176 @@ fn a_monorepo_subpath_comes_from_the_marker_file_and_never_from_the_remote() {
     );
 
     // And the marker wins, from two levels below it.
-    assert_eq!(derive(&deep).as_deref(), Some("yadgarhq/docs/plans"));
+    assert_eq!(
+        derive(&deep, &root.join("no-config")).as_deref(),
+        Some("yadgarhq/docs/plans")
+    );
 
+    std::fs::remove_dir_all(&root).ok();
+}
+
+// ---------------------------------------------------------------------------
+// The project map (ADR-1767, yaadgaar #1062)
+// ---------------------------------------------------------------------------
+
+/// The map key for an origin, one row per shape the map must fold together.
+///
+/// Every expectation is a literal. The rewrite table is handed in, so the row
+/// that needs an `insteadOf` does not depend on this machine's gitconfig.
+#[test]
+fn the_map_key_is_the_canonical_origin_for_every_shape() {
+    let none = BTreeMap::new();
+    let personal = insteadof_rules_from("url.github-personal:.insteadof git@github.com:");
+    let rows: [(&str, &BTreeMap<String, String>, &str); 8] = [
+        ("git@github.com:O/R.git", &none, "o/r"),
+        ("git@github.com:O/R.git", &personal, "o/r"),
+        ("github-personal:o/r.git", &none, "o/r"),
+        ("https://max@github.com/O/R.git", &none, "o/r"),
+        ("https://github.com/o/r.git/", &none, "o/r"),
+        ("https://github.com/o/r/", &none, "o/r"),
+        ("HTTPS://GitHub.com/Owner/Repo", &none, "owner/repo"),
+        ("ssh://git@github.com/o/r", &none, "o/r"),
+    ];
+    assert_eq!(rows.len(), 8, "a lost row is a shape nobody checks");
+    for (remote, rules, expected) in rows {
+        assert_eq!(canonical_from(remote, rules), expected, "{remote:?}");
+    }
+}
+
+/// Run git in *dir* with no global or system config, so a fixture never
+/// depends on the machine's own rewrites.
+fn fixture_git(dir: &Path, args: &[&str]) {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .expect("git");
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+/// A repository at *dir* whose origin is *remote*, with one commit.
+///
+/// THE HOST IS A SENTINEL nothing on any machine rewrites, so `derive`'s own
+/// read of the real `insteadOf` table cannot change the key.
+pub(crate) fn repo_with_origin(dir: &Path, remote: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    fixture_git(dir, &["init", "-q"]);
+    fixture_git(dir, &["config", "user.email", "fixture@example.invalid"]);
+    fixture_git(dir, &["config", "user.name", "fixture"]);
+    fixture_git(dir, &["remote", "add", "origin", remote]);
+    fixture_git(dir, &["commit", "-q", "--allow-empty", "-m", "fixture"]);
+}
+
+#[test]
+fn the_project_id_file_beats_the_map_and_the_map_beats_the_origin() {
+    let root = crate::testserver::scratch_dir("project-map-order");
+    let repo = root.join("repo");
+    let config = root.join("config");
+    repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+
+    // 3. Nothing mapped: the bare canonical origin.
+    assert_eq!(canonical_origin(&repo).as_deref(), Some("owner/repo"));
+    assert_eq!(derive(&repo, &config).as_deref(), Some("owner/repo"));
+
+    // 2. Mapped: the map's project, not the origin.
+    map::insert(&config, "owner/repo", "local/sentinel-uuid/owner/repo").unwrap();
+    assert_eq!(
+        derive(&repo, &config).as_deref(),
+        Some("local/sentinel-uuid/owner/repo")
+    );
+
+    // 1. A marker file wins over both.
+    std::fs::create_dir_all(repo.join(".yadgar")).unwrap();
+    std::fs::write(repo.join(".yadgar/project-id"), "sentinel/marker\n").unwrap();
+    assert_eq!(derive(&repo, &config).as_deref(), Some("sentinel/marker"));
+
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn every_clone_and_worktree_of_one_origin_resolves_to_the_same_mapped_project() {
+    let root = crate::testserver::scratch_dir("project-map-worktrees");
+    let config = root.join("config");
+    let first = root.join("first");
+    let second = root.join("second");
+    let worktree = root.join("worktree");
+    repo_with_origin(&first, "git@sentinel-forge:Owner/Repo.git");
+    // A second clone, of the same repository by another URL shape.
+    repo_with_origin(&second, "https://sentinel-forge/owner/repo/");
+    fixture_git(
+        &first,
+        &["worktree", "add", "-q", worktree.to_str().unwrap()],
+    );
+    map::insert(&config, "owner/repo", "local/sentinel-uuid/owner/repo").unwrap();
+
+    for dir in [&first, &second, &worktree, &first.join(".git").join("..")] {
+        assert_eq!(
+            derive(dir, &config).as_deref(),
+            Some("local/sentinel-uuid/owner/repo"),
+            "{}",
+            dir.display()
+        );
+    }
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_map_that_cannot_be_read_names_nothing_rather_than_the_bare_origin() {
+    // The person wrote the map to stop the bare origin being sent; falling
+    // back to it would send a plausible wrong key (ADR-0227).
+    let root = crate::testserver::scratch_dir("project-map-unreadable");
+    let repo = root.join("repo");
+    let config = root.join("config");
+    repo_with_origin(&repo, "git@sentinel-forge:owner/repo.git");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(config.join(map::FILE), "not json").unwrap();
+
+    assert_eq!(derive(&repo, &config), None);
+    assert_eq!(
+        std::fs::read_to_string(config.join(map::FILE)).unwrap(),
+        "not json"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_directory_with_no_origin_has_no_canonical_origin() {
+    let dir = crate::testserver::scratch_dir("project-no-origin");
+    assert_eq!(canonical_origin(&dir), None);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// THE ENGINE'S KEY SKIPS THE MAP (ADR-1767). The memory engine mints
+/// `.yadgar/project-id`, else the origin, and reads its registry record under
+/// that key, so a record filed under the mapped path is one it never finds.
+#[test]
+fn the_engine_key_is_the_derivation_without_the_map() {
+    let root = crate::testserver::scratch_dir("project-engine-key");
+    let repo = root.join("repo");
+    let config = root.join("config");
+    repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+    map::insert(&config, "owner/repo", "local/sentinel-uuid/owner/repo").unwrap();
+
+    assert_eq!(
+        derive(&repo, &config).as_deref(),
+        Some("local/sentinel-uuid/owner/repo")
+    );
+    assert_eq!(engine_key(&repo).as_deref(), Some("owner/repo"));
+
+    // An empty marker falls through, as in `derive`.
+    std::fs::create_dir_all(repo.join(".yadgar")).unwrap();
+    std::fs::write(repo.join(".yadgar/project-id"), " \n").unwrap();
+    assert_eq!(engine_key(&repo).as_deref(), Some("owner/repo"));
+
+    std::fs::write(repo.join(".yadgar/project-id"), "Sentinel/Marker\n").unwrap();
+    assert_eq!(engine_key(&repo).as_deref(), Some("Sentinel/Marker"));
+    assert_eq!(derive(&repo, &config), engine_key(&repo));
+
+    let bare = root.join("bare");
+    std::fs::create_dir_all(&bare).unwrap();
+    assert_eq!(engine_key(&bare), None);
     std::fs::remove_dir_all(&root).ok();
 }

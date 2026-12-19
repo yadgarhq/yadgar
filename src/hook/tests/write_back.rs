@@ -621,7 +621,7 @@ fn the_write_carries_the_state_s_project_not_the_one_the_cwd_derives() {
     std::fs::create_dir_all(b.join(".yadgar")).unwrap();
     std::fs::write(b.join(".yadgar/project-id"), "other-org/project-b\n").unwrap();
     assert_eq!(
-        crate::project::derive(&b).as_deref(),
+        crate::project::derive(&b, &b.join("no-config")).as_deref(),
         Some("other-org/project-b")
     );
     let mut payload = home.update(json!({"taskId": "4", "subject": "#7 Renamed"}));

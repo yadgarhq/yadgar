@@ -33,6 +33,18 @@ impl ToolCaller {
         }
     }
 
+    /// A caller that sends NO project header, for a tool the gateway serves
+    /// unscoped (`create_project`, ADR-1767). The install id is still sent.
+    /// Nothing is derived from any directory, so nothing can be guessed.
+    pub(crate) fn unscoped(client: reqwest::Client, config: Config) -> Self {
+        let context = Context::unscoped(&config);
+        Self {
+            client,
+            config,
+            context,
+        }
+    }
+
     /// [`ToolCaller::new`], scoped to *project* rather than to whatever *cwd*
     /// derives. The write-back hooks call under the project the mirror was
     /// written for: an agent that `cd`s into another repository moves the
@@ -68,4 +80,54 @@ impl ToolCaller {
             .unwrap_or_else(|| envelope.to_string());
         super::forward(&self.client, &self.config, &self.context, &body).await
     }
+
+    /// [`ToolCaller::call`], read down to the tool's `structuredContent`.
+    pub(crate) async fn call_structured(
+        &self,
+        name: &str,
+        arguments: Value,
+    ) -> Result<Value, CallFault> {
+        structured(self.call(name, arguments).await)
+    }
+}
+
+/// Why a tool call produced no `structuredContent`. Each text is the
+/// gateway's, RAW: the caller words it and decides how to escape it.
+#[derive(Debug)]
+pub(crate) enum CallFault {
+    /// Not reached at all.
+    Unreachable,
+    /// Reached and refused at the HTTP level, with the gateway's message.
+    Rejected(reqwest::StatusCode, Option<String>),
+    /// An answer that is not a JSON-RPC result this caller can read.
+    Malformed,
+    /// A JSON-RPC error: `error.message`.
+    Protocol(String),
+    /// `result.isError`: `content[0].text`, or a stand-in when there is none.
+    Refused(String),
+}
+
+/// One tool call's outcome, read down to its `structuredContent`.
+pub(crate) fn structured(outcome: Outcome) -> Result<Value, CallFault> {
+    let body = match outcome {
+        Outcome::Answered(body) => body,
+        Outcome::Unreachable(_) => return Err(CallFault::Unreachable),
+        Outcome::Rejected(status, detail, _) => return Err(CallFault::Rejected(status, detail)),
+    };
+    let value: Value = serde_json::from_str(&body).map_err(|_| CallFault::Malformed)?;
+    if let Some(message) = value.pointer("/error/message").and_then(Value::as_str) {
+        return Err(CallFault::Protocol(message.to_string()));
+    }
+    let result = value.get("result").ok_or(CallFault::Malformed)?;
+    if result.get("isError") == Some(&Value::Bool(true)) {
+        let text = result
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .unwrap_or("no reason given");
+        return Err(CallFault::Refused(text.to_string()));
+    }
+    result
+        .get("structuredContent")
+        .cloned()
+        .ok_or(CallFault::Malformed)
 }

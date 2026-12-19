@@ -171,6 +171,12 @@ enum Command {
     /// (ADR-0959, ADR-0954). Never prints the credential itself.
     Whoami,
 
+    /// Your own private project for this repository (ADR-1767).
+    Project {
+        #[command(subcommand)]
+        command: project::cli::ProjectCommand,
+    },
+
     /// Administrative verbs, run with your own credential (ledger 1552).
     Admin {
         #[command(subcommand)]
@@ -307,6 +313,7 @@ async fn real_main() -> anyhow::Result<()> {
         Command::Hook { name } => hook::process::run(&name, || ()),
         Command::Admin { command } => Ok(admin::run(command).await?),
         Command::Whoami => Ok(whoami::run().await?),
+        Command::Project { command } => Ok(project::cli::run(command).await?),
         Command::Harness { command } => harness::run(command),
     }
 }

@@ -27,7 +27,9 @@ fn context_text(
         state_home: Some(home.join("state")),
         ..crate::harness::Env::default()
     };
-    context_text_in(payload, config, process_cwd, deadline, &env)
+    // A scratch config dir that holds nothing, so no test reads the real one.
+    let unloaded = home.join("config");
+    context_text_in(payload, config, process_cwd, deadline, &env, &unloaded)
 }
 
 /// A credential no answer may ever contain.
@@ -392,21 +394,30 @@ fn each_gateway_failure_becomes_a_reason_and_never_a_listing() {
 /// a 400: the gateway's project registry is the scope (ADR-0992).
 #[test]
 fn only_an_unregistered_project_refusal_is_out_of_scope() {
-    for token in [
-        "PROJECT_UNRESOLVABLE",
-        "PROJECT_UNREGISTERED_ORG",
-        "PROJECT_UNREGISTERED_PERSONAL",
-    ] {
+    for token in ["PROJECT_UNRESOLVABLE", "PROJECT_UNREGISTERED_ORG"] {
         let outcome = Outcome::Rejected(reqwest::StatusCode::BAD_REQUEST, None, Some(token.into()));
         assert!(
             matches!(page::<Row>(outcome), Err(Failure::Unregistered)),
             "{token}"
         );
     }
+    // Out of scope too, and told apart: it gets the one hint (ADR-1767).
+    let personal = Outcome::Rejected(
+        reqwest::StatusCode::BAD_REQUEST,
+        None,
+        Some("PROJECT_UNREGISTERED_PERSONAL".into()),
+    );
+    assert!(matches!(
+        page::<Row>(personal),
+        Err(Failure::UnregisteredPersonal)
+    ));
     for token in ["PROJECT_INVALID", "PROJECT_ARCHIVED", "SOMETHING_ELSE"] {
         let outcome = Outcome::Rejected(reqwest::StatusCode::BAD_REQUEST, None, Some(token.into()));
         assert!(
-            !matches!(page::<Row>(outcome), Err(Failure::Unregistered)),
+            !matches!(
+                page::<Row>(outcome),
+                Err(Failure::Unregistered | Failure::UnregisteredPersonal)
+            ),
             "{token}"
         );
     }
@@ -452,6 +463,36 @@ fn a_directory_naming_no_project_prints_nothing_and_makes_no_call() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// NOT LOGGED IN, THE MAP IS READ FROM THE DIR THE CONFIG WAS LOOKED FOR IN,
+/// handed in, never the real one. A map there that cannot be read names no
+/// project (ADR-0227), so there is no notice either.
+#[test]
+fn not_logged_in_reads_the_map_from_the_injected_config_dir() {
+    let dir = crate::testserver::scratch_dir("session-start-no-login-map");
+    let repo = dir.join("repo");
+    crate::project::tests::repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+    let unloaded = dir.join("config");
+    std::fs::create_dir_all(&unloaded).unwrap();
+    std::fs::write(unloaded.join("project-map.json"), "not json").unwrap();
+    let env = crate::harness::Env {
+        home: Some(dir.clone()),
+        state_home: Some(dir.join("state")),
+        ..crate::harness::Env::default()
+    };
+
+    let text = context_text_in(
+        Ok(payload_for(&repo)),
+        Err(ConfigError::Missing),
+        None,
+        DEADLINE,
+        &env,
+        &unloaded,
+    );
+
+    assert_eq!(text, None);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// No project and no login: still nothing. The project is resolved first, so
 /// a person who never logged in sees no notice outside a project.
 #[test]
@@ -484,6 +525,56 @@ fn a_project_the_gateway_does_not_register_prints_nothing() {
     rt.block_on(served).unwrap();
     assert_eq!(text, None);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The gateway's 400 for *reason*, in the golden shape.
+fn refused_with(reason: &str) -> &'static str {
+    leak(
+        json!({"error":{"code":-32600,"data":{"reason":reason},"message":"not registered"},
+               "id":1,"jsonrpc":"2.0"})
+        .to_string(),
+    )
+}
+
+/// What the hook prints when the gateway refuses with *reason*.
+fn start_refused(label: &str, reason: &str) -> Option<String> {
+    let dir = workspace(label);
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (addr, served) = rt.block_on(crate::testserver::answer_once(
+        "400 Bad Request",
+        refused_with(reason),
+    ));
+    let config = Config::new(&dir, format!("http://{addr}/"), SENTINEL_TOKEN.into());
+    let text = context_text(Ok(payload_for(&dir)), Ok(config), None, DEADLINE);
+    rt.block_on(served).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    text
+}
+
+/// ADR-1767: a private path the gateway does not hold gets ONE line naming the
+/// command, and nothing else. The person runs it; nothing is created here.
+#[test]
+fn an_unregistered_personal_project_gets_the_one_hint_line() {
+    let text = start_refused("session-start-personal", "PROJECT_UNREGISTERED_PERSONAL")
+        .expect("the hint is printed");
+    assert_eq!(text, render::PERSONAL_HINT);
+    assert_eq!(text.lines().count(), 1, "{text}");
+    assert!(text.contains("`yaadgaar project create`"), "{text}");
+    assert!(!text.contains("live in yaadgaar"), "{text}");
+}
+
+/// An org repository the registry does not hold, and a workspace that names
+/// nothing resolvable, stay silent: out-of-scope repositories must not get
+/// output on every session.
+#[test]
+fn an_unregistered_org_or_unresolvable_project_stays_silent() {
+    for reason in ["PROJECT_UNREGISTERED_ORG", "PROJECT_UNRESOLVABLE"] {
+        assert_eq!(
+            start_refused("session-start-silent", reason),
+            None,
+            "{reason}"
+        );
+    }
 }
 
 /// An outage says nothing about scope, so it is the neutral notice — not

@@ -65,16 +65,16 @@ impl Context {
     /// suite. `login::hostname_from` takes its sources as parameters for the
     /// identical reason.
     pub fn discover(config: &Config, cwd: &Path) -> Self {
-        let project = sendable(HEADER_PROJECT, crate::project::derive(cwd));
+        let project = sendable(HEADER_PROJECT, crate::project::derive(cwd, config.dir()));
         if project.is_none() {
             // NAMED, rather than "this directory". The warning is read out of a
             // log that may hold several servers' lines, and a message saying
             // "this directory" in a file that cannot show which one is a message
             // nobody can act on.
             tracing::warn!(
-                "no project identity for {}: no .yadgar/project-id was found walking up \
-                 from it, and `git config remote.origin.url` produced nothing. Calls \
-                 needing a project will be scoped without one.",
+                "no project identity for {}: no .yadgar/project-id, project map entry \
+                 or `origin` remote named one (or the project map could not be read). \
+                 Calls needing a project will be scoped without one.",
                 cwd.display()
             );
         }
@@ -82,6 +82,16 @@ impl Context {
             project,
             instance: sendable(HEADER_INSTANCE, config.instance().map(str::to_string)),
             directory: Some(cwd.to_path_buf()),
+        }
+    }
+
+    /// No project, on purpose, and the install id: for a tool the gateway
+    /// serves unscoped (ADR-1767). No directory, because none was read.
+    pub(super) fn unscoped(config: &Config) -> Self {
+        Self {
+            project: None,
+            instance: sendable(HEADER_INSTANCE, config.instance().map(str::to_string)),
+            directory: None,
         }
     }
 
@@ -119,7 +129,8 @@ impl Context {
             Some(dir) => format!(
                 "this client sent no project header: nothing named a usable workspace for \
                  `{dir}`. Write the project key into `{dir}/.yadgar/project-id`, or start \
-                 the agent in a checkout whose `origin` remote names the project.",
+                 the agent in a checkout whose `origin` remote names the project; for a \
+                 private repository, run `yaadgaar project create` there first.",
                 dir = dir.display()
             ),
             // Unreachable from `serve`, which always discovers. Worded so it is
@@ -128,7 +139,8 @@ impl Context {
             None => "this client sent no project header: nothing named a usable workspace \
                      for the directory this server was started in. Write the project key \
                      into its `.yadgar/project-id`, or start the agent in a checkout whose \
-                     `origin` remote names the project."
+                     `origin` remote names the project; for a private repository, run \
+                     `yaadgaar project create` there first."
                 .to_string(),
         })
     }

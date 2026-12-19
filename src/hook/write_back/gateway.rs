@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::{str_at, Inputs};
 use crate::config::ConfigError;
 use crate::printable::printable;
-use crate::proxy::{Outcome, ToolCaller};
+use crate::proxy::{CallFault, ToolCaller};
 
 /// Why one call did not land.
 pub(super) enum Fault {
@@ -72,39 +72,23 @@ pub(super) async fn bounded(
 
 /// One tool call, and its `structuredContent`.
 pub(super) async fn call(caller: &ToolCaller, tool: &str, args: Value) -> Result<Value, Fault> {
-    let body = match caller.call(tool, args).await {
-        Outcome::Answered(body) => body,
-        Outcome::Unreachable(_) => {
-            return Err(Fault::Unreachable(
-                "the gateway could not be reached".into(),
-            ))
-        }
-        Outcome::Rejected(reqwest::StatusCode::UNAUTHORIZED, ..) => {
-            return Err(Fault::Unreachable(
+    caller
+        .call_structured(tool, args)
+        .await
+        .map_err(|fault| match fault {
+            CallFault::Unreachable => Fault::Unreachable("the gateway could not be reached".into()),
+            CallFault::Rejected(reqwest::StatusCode::UNAUTHORIZED, _) => Fault::Unreachable(
                 "the gateway refused the saved credential; run `yaadgaar login` again".into(),
-            ))
-        }
-        Outcome::Rejected(status, ..) => {
-            return Err(Fault::Unreachable(format!("the gateway answered {status}")))
-        }
-    };
-    let malformed = || Fault::Unreachable(format!("the gateway's answer to {tool} was not read"));
-    let value: Value = serde_json::from_str(&body).map_err(|_| malformed())?;
-    if let Some(message) = value.pointer("/error/message").and_then(Value::as_str) {
-        return Err(Fault::Unreachable(format!(
-            "the gateway refused {tool}: {message}"
-        )));
-    }
-    let result = value.get("result").ok_or_else(malformed)?;
-    if result.get("isError") == Some(&Value::Bool(true)) {
-        let text = result
-            .pointer("/content/0/text")
-            .and_then(Value::as_str)
-            .unwrap_or("no reason given");
-        return Err(Fault::Refused(format!("{tool}: {text}")));
-    }
-    result
-        .get("structuredContent")
-        .cloned()
-        .ok_or_else(malformed)
+            ),
+            CallFault::Rejected(status, _) => {
+                Fault::Unreachable(format!("the gateway answered {status}"))
+            }
+            CallFault::Malformed => {
+                Fault::Unreachable(format!("the gateway's answer to {tool} was not read"))
+            }
+            CallFault::Protocol(message) => {
+                Fault::Unreachable(format!("the gateway refused {tool}: {message}"))
+            }
+            CallFault::Refused(text) => Fault::Refused(format!("{tool}: {text}")),
+        })
 }

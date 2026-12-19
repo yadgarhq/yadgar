@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use super::*;
 
 const TOKEN: &str = "sentinel-token";
+const INSTANCE: &str = "sentinel-instance-id";
 const PATH: &str = "local/sentinel-uuid/owner/repo";
 const CREATED: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\"path\":\"local/sentinel-uuid/owner/repo\",\"status\":\"created\",\"kind\":\"private\",\"access\":\"owner\"}"}],"structuredContent":{"path":"local/sentinel-uuid/owner/repo","status":"created","kind":"private","access":"owner"}}}"#;
 
@@ -30,7 +31,9 @@ impl Fixture {
     }
 
     fn config(&self, addr: std::net::SocketAddr) -> Config {
-        Config::new(&self.config_dir, format!("http://{addr}/"), TOKEN.into())
+        let mut config = Config::new(&self.config_dir, format!("http://{addr}/"), TOKEN.into());
+        config.set_instance(Some(INSTANCE.into()));
+        config
     }
 
     fn map(&self) -> Option<String> {
@@ -96,6 +99,10 @@ async fn the_call_is_create_project_with_the_repo_and_no_project_header() {
     );
     let head = request.to_lowercase();
     assert!(!head.contains("x-yadgar-project"), "{request}");
+    assert!(
+        head.contains(&format!("x-yadgar-instance: {INSTANCE}")),
+        "{request}"
+    );
     assert!(
         head.contains(&format!("authorization: bearer {TOKEN}")),
         "{request}"
@@ -263,4 +270,38 @@ async fn an_empty_project_id_file_is_not_noted() {
 
     result.unwrap();
     assert!(!err.contains("still wins"), "{err}");
+}
+
+#[tokio::test]
+async fn a_malformed_map_is_refused_before_anything_is_sent() {
+    // Port 1: a request would fail as unreachable, not as a map refusal.
+    let f = Fixture::new("project-cli-bad-map");
+    std::fs::create_dir_all(&f.config_dir).unwrap();
+    std::fs::write(f.config_dir.join(crate::project::map::FILE), "not json").unwrap();
+    let addr: std::net::SocketAddr = "127.0.0.1:1".parse().unwrap();
+
+    let (result, out, _) = f.run(addr, None).await;
+
+    let error = result.expect_err("a malformed map");
+    assert!(matches!(error, ProjectError::Map(_)), "{error}");
+    assert!(error.to_string().contains("refusing to touch"), "{error}");
+    assert_eq!(out, "");
+    assert_eq!(f.map().as_deref(), Some("not json"));
+}
+
+#[tokio::test]
+async fn a_hostile_origin_is_printed_escaped() {
+    let f = Fixture::new("project-cli-hostile-origin");
+    let hostile = f.root.join("hostile");
+    crate::project::tests::repo_with_origin(
+        &hostile,
+        "git@sentinel-forge:Owner/Re\u{1b}[31mpo.git",
+    );
+    let (addr, _served) = crate::testserver::answer_once("200 OK", CREATED).await;
+
+    let (result, _, err) = f.run_in(&hostile, addr, None).await;
+
+    result.unwrap();
+    assert!(!err.contains('\u{1b}'), "{err:?}");
+    assert!(err.contains("`owner/re\\u{1b}[31mpo`"), "{err}");
 }

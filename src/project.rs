@@ -64,32 +64,57 @@ use std::process::Command;
 ///
 /// **A MAP THAT CANNOT BE READ IS NO ANSWER AT ALL**, not a fall-through to the
 /// origin. The person wrote the map to stop the bare origin being sent; using
-/// it anyway would send a plausible wrong key (ADR-0227), the failure
-/// [`project_id_file`] refuses for an unreadable marker file.
+/// it anyway would send a plausible wrong key (ADR-0227). (An unreadable
+/// marker file is NOT treated so: [`project_id_file`] answers `None` for it,
+/// and the derivation falls through to the map and the origin.)
 pub fn derive(cwd: &Path, config_dir: &Path) -> Option<String> {
-    // AN EMPTY FILE FALLS THROUGH TO THE REMOTE, exactly as `mint_project_id`
-    // does: it reads the first `.yadgar/project-id` it finds and its
-    // `if override:` is falsy for `""`. The file says "nothing", not "nothing
-    // is derivable".
-    let key = match project_id_file(cwd).filter(|id| !id.is_empty()) {
-        Some(override_id) => override_id,
-        None => {
-            let origin = canonical_origin(cwd)?;
-            match map::lookup(config_dir, &origin) {
-                Ok(Some(mapped)) => mapped,
-                Ok(None) => origin,
-                Err(e) => {
-                    tracing::warn!("{e}");
-                    return None;
-                }
+    let key = match source(cwd)? {
+        Source::File(id) => id,
+        Source::Origin(origin) => match map::lookup(config_dir, &origin) {
+            Ok(Some(mapped)) => mapped,
+            Ok(None) => origin,
+            Err(e) => {
+                tracing::warn!("{e}");
+                return None;
             }
-        }
+        },
     };
     // WHETHER IT CAN BE SENT IS NOT DECIDED HERE. This module answers "what is
     // this workspace called"; `Context::discover` decides what may go in a
     // header, and it applies the same rule to the install id — which comes out
     // of a file a person can hand-edit and can be just as unsendable.
     (!key.is_empty()).then_some(key)
+}
+
+/// The key the MEMORY ENGINE mints for *cwd*: [`derive`] WITHOUT the map
+/// step, so `.yadgar/project-id`, else the canonical origin.
+///
+/// The engine reads its registry record under this key (yaadgaar #403,
+/// `task_ledger_registry.record_path`), and it never sees the project map, so
+/// a record for a mapped repository must be filed here, not under the
+/// `local/...` path the gateway is sent ([`crate::registry`]).
+pub fn engine_key(cwd: &Path) -> Option<String> {
+    match source(cwd)? {
+        Source::File(key) | Source::Origin(key) => Some(key),
+    }
+}
+
+/// Where a key comes from, before the map is applied. ONE rule for [`derive`]
+/// and [`engine_key`], so the two cannot disagree on the order.
+enum Source {
+    File(String),
+    Origin(String),
+}
+
+/// AN EMPTY FILE FALLS THROUGH TO THE REMOTE, exactly as `mint_project_id`
+/// does: it reads the first `.yadgar/project-id` it finds and its
+/// `if override:` is falsy for `""`. The file says "nothing", not "nothing is
+/// derivable".
+fn source(cwd: &Path) -> Option<Source> {
+    match project_id_file(cwd).filter(|id| !id.is_empty()) {
+        Some(id) => Some(Source::File(id)),
+        None => canonical_origin(cwd).map(Source::Origin),
+    }
 }
 
 /// The canonical form of *cwd*'s `origin` remote — `<owner>/<repo>`, host
@@ -375,4 +400,4 @@ pub mod cli;
 mod map;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

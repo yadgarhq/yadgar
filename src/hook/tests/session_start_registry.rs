@@ -42,7 +42,7 @@ fn start(dir: &Path, status: &'static str, body: &'static str) -> Option<String>
     let (addr, served) = rt.block_on(crate::testserver::answer_once(status, body));
     let config = Config::new(dir, format!("http://{addr}/"), "tok".into());
     let payload = json!({"hook_event_name": "SessionStart", "cwd": dir.display().to_string()});
-    let text = context_text_in(Ok(payload), Ok(config), None, DEADLINE, &env(dir));
+    let text = context_text_in(Ok(payload), Ok(config), None, DEADLINE, &env(dir), dir);
     rt.block_on(served).unwrap();
     text
 }
@@ -125,4 +125,82 @@ fn the_filename_is_keyed_on_the_project_id_file_casefolded() {
     assert!(start(&dir, "200 OK", LISTED).is_some());
     let path = registry(&dir).join("sentinel-org%2Fstrasse.json");
     assert_eq!(read(&path)["project"], "Sentinel-Org/Straße");
+}
+
+const MAPPED: &str = "local/sentinel-uuid/owner/repo";
+
+/// A checkout of `Owner/Repo` under *dir*, with NO `.yadgar/project-id`, and
+/// a config directory whose project map sends it to [`MAPPED`].
+fn mapped_workspace(label: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let dir = crate::testserver::scratch_dir(label);
+    let repo = dir.join("repo");
+    crate::project::tests::repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+    let config_dir = dir.join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("project-map.json"),
+        format!(r#"{{"version":1,"projects":{{"owner/repo":"{MAPPED}"}}}}"#),
+    )
+    .unwrap();
+    (dir, repo, config_dir)
+}
+
+/// Session start in the mapped *repo*: the text and the request as sent.
+fn start_mapped(
+    dir: &Path,
+    repo: &Path,
+    config_dir: &Path,
+    status: &'static str,
+    body: &'static str,
+) -> (Option<String>, String) {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (addr, served) = rt.block_on(crate::testserver::answer_once(status, body));
+    let config = Config::new(config_dir, format!("http://{addr}/"), "tok".into());
+    let payload = json!({"hook_event_name": "SessionStart", "cwd": repo.display().to_string()});
+    let text = context_text_in(Ok(payload), Ok(config), None, DEADLINE, &env(dir), dir);
+    (text, rt.block_on(served).unwrap())
+}
+
+/// THE RECORD IS KEYED ON THE ENGINE'S MINT, NOT ON WHAT WAS SENT (ADR-1767).
+/// The gateway is asked about the mapped path, while the engine looks for its
+/// own key, the bare origin, and refuses a record whose `project` differs.
+#[test]
+fn a_mapped_repo_asks_with_the_mapped_path_and_records_the_bare_origin() {
+    let (dir, repo, config_dir) = mapped_workspace("registry-mapped");
+    let (text, request) = start_mapped(&dir, &repo, &config_dir, "200 OK", LISTED);
+    assert!(text.is_some());
+    assert!(
+        request
+            .to_lowercase()
+            .contains(&format!("x-yadgar-project: {MAPPED}")),
+        "{request}"
+    );
+    let body = read(&registry(&dir).join("owner%2Frepo.json"));
+    assert_eq!(body["project"], "owner/repo");
+    assert_eq!(body["registered"], true);
+    let names: Vec<_> = std::fs::read_dir(registry(&dir))
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        names,
+        ["owner%2Frepo.json"],
+        "a record under the mapped path"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn a_mapped_repo_the_gateway_lacks_gets_the_hint_and_a_false_bare_record() {
+    const PERSONAL: &str = r#"{"error":{"code":-32600,"data":{"reason":"PROJECT_UNREGISTERED_PERSONAL"},"message":"not registered"},"id":1,"jsonrpc":"2.0"}"#;
+    let (dir, repo, config_dir) = mapped_workspace("registry-mapped-personal");
+    let (text, request) = start_mapped(&dir, &repo, &config_dir, "400 Bad Request", PERSONAL);
+    assert!(text
+        .expect("the hint")
+        .contains("`yaadgaar project create`"));
+    assert!(request.to_lowercase().contains(MAPPED), "{request}");
+    let body = read(&registry(&dir).join("owner%2Frepo.json"));
+    assert_eq!(body["project"], "owner/repo");
+    assert_eq!(body["registered"], false);
+    std::fs::remove_dir_all(&dir).ok();
 }

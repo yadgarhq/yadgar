@@ -89,7 +89,8 @@ fn run_pages(pages: Vec<&'static str>, payload: Value, config_dir: &Path, env: &
     let answers = pages.into_iter().map(|p| ("200 OK", p)).collect();
     let (addr, served) = rt.block_on(crate::testserver::answer_each(answers));
     let config = Config::new(config_dir, format!("http://{addr}/"), "tok".into());
-    let text = context_text_in(Ok(payload), Ok(config), None, DEADLINE, env).expect("a banner");
+    let text = context_text_in(Ok(payload), Ok(config), None, DEADLINE, env, config_dir)
+        .expect("a banner");
     rt.block_on(served).unwrap();
     text
 }
@@ -297,6 +298,7 @@ fn a_copied_record_of_a_done_task_is_deleted_after_one_read_of_the_closed_tasks(
         None,
         DEADLINE,
         &env(&home),
+        &dir,
     )
     .expect("a banner");
     let requests = rt.block_on(served).unwrap();
@@ -334,6 +336,7 @@ fn a_failed_closed_read(label: &str, addr: std::net::SocketAddr) {
         None,
         DEADLINE,
         &env(&home),
+        &dir,
     )
     .expect("a banner");
     let took = started.elapsed();

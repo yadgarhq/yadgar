@@ -14,17 +14,28 @@
 //!   `/registry/<key>.json`, where `<key>` is Python's
 //!   `urllib.parse.quote(project.casefold(), safe="")`.
 //! - Body: `{project, registered, checked_at, client_version}`. `project` is
-//!   the key sent to the gateway, unchanged.
+//!   the key the record is filed under, unchanged (case kept).
 //! - `registered: false` ONLY on an explicit "no such project" answer. On a
 //!   network, auth or gateway fault NOTHING is written and the prior record
 //!   stands; the engine then falls back to its `yadgarhq/` prefix.
 //! - Atomic (temp + rename), rewritten every SessionStart, and never a reason
 //!   for session start to fail.
 //!
-//! THE KEY IS THE ONE `serve` SENDS ([`crate::project::derive`], through
-//! `ToolCaller::project`), which transcribes the engine's own mint. A second
-//! derivation here would be a second rule to drift from it, and a drift fails
-//! silently to the prefix.
+//! ## Which key: the engine's, not always the one sent
+//!
+//! THE KEY IS THE ENGINE'S OWN MINT, [`crate::project::engine_key`]:
+//! `.yadgar/project-id`, else the canonical origin. The engine looks the record
+//! up under that key and refuses one whose `project` differs from it.
+//!
+//! For most checkouts that is also the key `serve` sends. A repository that
+//! `yaadgaar project create` mapped (ADR-1767) is the exception: the gateway
+//! is asked about the mapped `local/<uuid>/<owner>/<repo>`, which the engine
+//! never sees, so the answer for that path is filed under the bare
+//! `<owner>/<repo>`. Filing it under the sent path would leave the engine with
+//! no answer and two task ledgers live.
+//!
+//! `engine_key` is [`crate::project::derive`] minus the map step, from one
+//! shared rule, so the two cannot drift; a drift fails silently to the prefix.
 
 use std::path::{Path, PathBuf};
 

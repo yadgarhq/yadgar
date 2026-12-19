@@ -568,3 +568,35 @@ fn a_directory_with_no_origin_has_no_canonical_origin() {
     assert_eq!(canonical_origin(&dir), None);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// THE ENGINE'S KEY SKIPS THE MAP (ADR-1767). The memory engine mints
+/// `.yadgar/project-id`, else the origin, and reads its registry record under
+/// that key, so a record filed under the mapped path is one it never finds.
+#[test]
+fn the_engine_key_is_the_derivation_without_the_map() {
+    let root = crate::testserver::scratch_dir("project-engine-key");
+    let repo = root.join("repo");
+    let config = root.join("config");
+    repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+    map::insert(&config, "owner/repo", "local/sentinel-uuid/owner/repo").unwrap();
+
+    assert_eq!(
+        derive(&repo, &config).as_deref(),
+        Some("local/sentinel-uuid/owner/repo")
+    );
+    assert_eq!(engine_key(&repo).as_deref(), Some("owner/repo"));
+
+    // An empty marker falls through, as in `derive`.
+    std::fs::create_dir_all(repo.join(".yadgar")).unwrap();
+    std::fs::write(repo.join(".yadgar/project-id"), " \n").unwrap();
+    assert_eq!(engine_key(&repo).as_deref(), Some("owner/repo"));
+
+    std::fs::write(repo.join(".yadgar/project-id"), "Sentinel/Marker\n").unwrap();
+    assert_eq!(engine_key(&repo).as_deref(), Some("Sentinel/Marker"));
+    assert_eq!(derive(&repo, &config), engine_key(&repo));
+
+    let bare = root.join("bare");
+    std::fs::create_dir_all(&bare).unwrap();
+    assert_eq!(engine_key(&bare), None);
+    std::fs::remove_dir_all(&root).ok();
+}

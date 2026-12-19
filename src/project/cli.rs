@@ -10,7 +10,9 @@
 //!
 //! **NOTHING IS GUESSED.** No origin is a refusal before anything is sent: a
 //! project created for a name this command made up is a project nobody asked
-//! for (ADR-0227). It is never run automatically; a person runs it.
+//! for (ADR-0227). A project map that will not load is refused before the call
+//! too, so no project is created whose path cannot be written down. It is
+//! never run automatically; a person runs it.
 //!
 //! **THE CALL CARRIES NO `x-yadgar-project`.** The tool is unscoped: it is how
 //! a project comes to exist, so there is no project to name yet.
@@ -99,6 +101,9 @@ async fn execute(
         arguments["display_name"] = json!(name);
     }
     let dir = config.dir().to_path_buf();
+    // A MAP THAT WILL NOT LOAD IS REFUSED BEFORE THE CALL, so nothing is sent
+    // for an answer that could not be written.
+    super::map::load(&dir).map_err(ProjectError::Map)?;
     let caller = ToolCaller::unscoped(client.clone(), config);
     let answer = caller
         .call_structured(TOOL, arguments)
@@ -119,7 +124,8 @@ async fn execute(
     let verb = if changed { "mapped" } else { "already mapped" };
     writeln!(
         stderr,
-        "{verb} `{repo}` to it in {}; a new session in any checkout of it uses it",
+        "{verb} `{}` to it in {}; a new session in any checkout of it uses it",
+        printable(&repo),
         printable(&file.display().to_string())
     )?;
     writeln!(stdout, "{path}")?;

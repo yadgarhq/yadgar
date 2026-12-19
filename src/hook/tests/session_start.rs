@@ -27,7 +27,9 @@ fn context_text(
         state_home: Some(home.join("state")),
         ..crate::harness::Env::default()
     };
-    context_text_in(payload, config, process_cwd, deadline, &env)
+    // A scratch config dir that holds nothing, so no test reads the real one.
+    let unloaded = home.join("config");
+    context_text_in(payload, config, process_cwd, deadline, &env, &unloaded)
 }
 
 /// A credential no answer may ever contain.
@@ -456,6 +458,36 @@ fn a_directory_naming_no_project_prints_nothing_and_makes_no_call() {
     let config = Config::new(&dir, "http://127.0.0.1:1/".into(), SENTINEL_TOKEN.into());
 
     let text = context_text(Ok(payload_for(&dir)), Ok(config), None, DEADLINE);
+
+    assert_eq!(text, None);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// NOT LOGGED IN, THE MAP IS READ FROM THE DIR THE CONFIG WAS LOOKED FOR IN,
+/// handed in, never the real one. A map there that cannot be read names no
+/// project (ADR-0227), so there is no notice either.
+#[test]
+fn not_logged_in_reads_the_map_from_the_injected_config_dir() {
+    let dir = crate::testserver::scratch_dir("session-start-no-login-map");
+    let repo = dir.join("repo");
+    crate::project::tests::repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+    let unloaded = dir.join("config");
+    std::fs::create_dir_all(&unloaded).unwrap();
+    std::fs::write(unloaded.join("project-map.json"), "not json").unwrap();
+    let env = crate::harness::Env {
+        home: Some(dir.clone()),
+        state_home: Some(dir.join("state")),
+        ..crate::harness::Env::default()
+    };
+
+    let text = context_text_in(
+        Ok(payload_for(&repo)),
+        Err(ConfigError::Missing),
+        None,
+        DEADLINE,
+        &env,
+        &unloaded,
+    );
 
     assert_eq!(text, None);
     std::fs::remove_dir_all(&dir).ok();

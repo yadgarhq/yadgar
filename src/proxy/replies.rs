@@ -147,3 +147,21 @@ pub(super) fn unreachable_error(id: &Value, e: &dyn std::fmt::Display) -> String
     })
     .to_string()
 }
+
+/// The remedy for a refusal whose reason token says the gateway registers no
+/// project for the key this client sent (ADR-1767), or `None`.
+///
+/// Keyed on the TOKEN, never the sentence, for the reason
+/// [`super::outcome::gateway_reason`] gives. It names the command and leaves
+/// running it to the person: no project is ever created automatically.
+pub(super) fn create_hint(reason: Option<&str>) -> Option<&'static str> {
+    matches!(
+        reason?,
+        "PROJECT_UNREGISTERED_PERSONAL" | "PROJECT_UNREGISTERED_ORG" | "PROJECT_UNRESOLVABLE"
+    )
+    .then_some(
+        "the gateway registers no project for this workspace. To use your own private \
+         project for this repository, run `yaadgaar project create` in it, then start a \
+         new session",
+    )
+}

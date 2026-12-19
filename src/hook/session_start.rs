@@ -12,10 +12,12 @@
 //! moves only the projects yaadgaar holds; every other project keeps its own
 //! ledger. THE GATEWAY'S PROJECT REGISTRY IS THE SCOPE: a session whose
 //! directory names no project, or names one the gateway answers is not
-//! registered (`error.data.reason` `PROJECT_UNRESOLVABLE`,
-//! `PROJECT_UNREGISTERED_ORG` or `PROJECT_UNREGISTERED_PERSONAL` on a 400),
-//! gets NO OUTPUT AT ALL. Only a registered project gets the list and the line
-//! saying its tasks live in yaadgaar.
+//! registered (`error.data.reason` `PROJECT_UNRESOLVABLE` or
+//! `PROJECT_UNREGISTERED_ORG` on a 400), gets NO OUTPUT AT ALL. One exception:
+//! `PROJECT_UNREGISTERED_PERSONAL` means the session sent a private `local/`
+//! path, so it gets ONE line naming `yaadgaar project create` (ADR-1767), and
+//! still no list. Only a registered project gets the list and the line saying
+//! its tasks live in yaadgaar.
 //!
 //! ## What reaches the agent
 //!
@@ -137,6 +139,9 @@ pub enum Failure {
     /// so the session is out of scope and the hook prints nothing.
     #[error("the gateway registers no project for this workspace")]
     Unregistered,
+    /// [`Failure::Unregistered`] for a private path: the one hint line instead.
+    #[error("the gateway holds no private project for this workspace")]
+    UnregisteredPersonal,
 }
 
 /// The JSON object Claude Code reads from a SessionStart hook's stdout.
@@ -215,7 +220,10 @@ fn page<R: serde::de::DeserializeOwned>(
         Outcome::Rejected(reqwest::StatusCode::BAD_REQUEST, _, Some(reason))
             if OUT_OF_SCOPE.contains(&reason.as_str()) =>
         {
-            return Err(Failure::Unregistered)
+            return Err(match reason.as_str() {
+                "PROJECT_UNREGISTERED_PERSONAL" => Failure::UnregisteredPersonal,
+                _ => Failure::Unregistered,
+            })
         }
         Outcome::Rejected(reqwest::StatusCode::UNAUTHORIZED, ..) => {
             return Err(Failure::Gateway(
@@ -305,7 +313,7 @@ pub fn context_text_in(
         .and_then(|p| p.get("cwd").and_then(Value::as_str).map(PathBuf::from))
         .or(process_cwd)
         .unwrap_or_default();
-    crate::project::derive(&cwd)?;
+    crate::project::derive(&cwd, &crate::config::base_dir())?;
     let config = match config {
         Ok(config) => config,
         Err(ConfigError::Missing) => return Some(notice(&Failure::NotLoggedIn)),
@@ -342,7 +350,9 @@ pub fn context_text_in(
     // engine's input, not a write to the harness list.
     let answer = match &listed {
         Ok(_) => Some(crate::registry::Answer::Registered),
-        Err(Failure::Unregistered) => Some(crate::registry::Answer::NotRegistered),
+        Err(Failure::Unregistered | Failure::UnregisteredPersonal) => {
+            Some(crate::registry::Answer::NotRegistered)
+        }
         Err(_) => None,
     };
     crate::registry::record(env, &project, answer);
@@ -367,6 +377,7 @@ pub fn context_text_in(
             Some(text)
         }
         Err(Failure::Unregistered) => None,
+        Err(Failure::UnregisteredPersonal) => Some(render::PERSONAL_HINT.to_string()),
         Err(failure) => Some(notice(&failure)),
     }
 }

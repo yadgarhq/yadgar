@@ -68,6 +68,18 @@ fn an_explicit_no_such_project_records_false_and_still_prints_nothing() {
     assert_eq!(body["registered"], false);
 }
 
+/// A private path the gateway does not hold is "not registered" too: the hint
+/// line it prints must not cost the record (ADR-1767).
+#[test]
+fn an_unregistered_personal_project_records_false_beside_its_hint() {
+    const PERSONAL: &str = r#"{"error":{"code":-32600,"data":{"reason":"PROJECT_UNREGISTERED_PERSONAL"},"message":"not registered"},"id":1,"jsonrpc":"2.0"}"#;
+    let dir = workspace("registry-personal", "local/sentinel-uuid/o/r");
+    let text = start(&dir, "400 Bad Request", PERSONAL).expect("the hint");
+    assert!(text.contains("`yaadgaar project create`"), "{text}");
+    let body = read(&registry(&dir).join("local%2Fsentinel-uuid%2Fo%2Fr.json"));
+    assert_eq!(body["registered"], false);
+}
+
 #[test]
 fn a_fault_keeps_the_prior_record_and_writes_nothing() {
     let dir = workspace("registry-fault", "sentinel-org/no-such-repo");

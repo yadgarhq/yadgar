@@ -20,6 +20,14 @@
 //!    `insteadOf` rewrites applied to a fixed point, the scheme and host
 //!    stripped, ONE trailing `.git` stripped, and the result lowercased.
 //!
+//! **ONE SOURCE SITS BETWEEN THE TWO, IN RUST ONLY:** the entry `yaadgaar
+//! project create` wrote into the project map for that canonical origin
+//! (ADR-1767) replaces the bare origin. This is a DELIBERATE divergence from
+//! the Python client, which sends `owner/repo` where this one sends the mapped
+//! `local/<uuid>/owner/repo`. It is opt-in: no map entry exists until a person
+//! runs the command, so a checkout nobody mapped derives exactly what Python
+//! derives. Do not "fix" it back to parity.
+//!
 //! **THE HOST IS EXCLUDED AND NESTED NAMESPACES ARE NOT COLLAPSED** (§16.9):
 //! `group/sub/repo` stays one opaque path. Splitting on the last `/` would
 //! collapse every subproject of a group into one key, so a group with thirty
@@ -42,7 +50,23 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The project key for *cwd*, or `None` when nothing resolves it.
-pub fn derive(cwd: &Path) -> Option<String> {
+///
+/// THREE SOURCES, in this order (ADR-1767):
+///
+/// 1. `.yadgar/project-id`, walked up from *cwd* (unchanged);
+/// 2. the entry `yaadgaar project create` wrote into `project-map.json` in
+///    *config_dir*, keyed on the canonical origin, so every clone and worktree
+///    of one repository names the same private project;
+/// 3. the canonical origin itself (unchanged).
+///
+/// *config_dir* is HANDED IN, never read here, so a test points it at a
+/// scratch directory rather than at the real config.
+///
+/// **A MAP THAT CANNOT BE READ IS NO ANSWER AT ALL**, not a fall-through to the
+/// origin. The person wrote the map to stop the bare origin being sent; using
+/// it anyway would send a plausible wrong key (ADR-0227), the failure
+/// [`project_id_file`] refuses for an unreadable marker file.
+pub fn derive(cwd: &Path, config_dir: &Path) -> Option<String> {
     // AN EMPTY FILE FALLS THROUGH TO THE REMOTE, exactly as `mint_project_id`
     // does: it reads the first `.yadgar/project-id` it finds and its
     // `if override:` is falsy for `""`. The file says "nothing", not "nothing
@@ -50,8 +74,15 @@ pub fn derive(cwd: &Path) -> Option<String> {
     let key = match project_id_file(cwd).filter(|id| !id.is_empty()) {
         Some(override_id) => override_id,
         None => {
-            let remote = origin_remote(&repository_root(cwd))?;
-            normalise_remote(&apply_insteadof(&insteadof_rules(), &remote))
+            let origin = canonical_origin(cwd)?;
+            match map::lookup(config_dir, &origin) {
+                Ok(Some(mapped)) => mapped,
+                Ok(None) => origin,
+                Err(e) => {
+                    tracing::warn!("{e}");
+                    return None;
+                }
+            }
         }
     };
     // WHETHER IT CAN BE SENT IS NOT DECIDED HERE. This module answers "what is
@@ -59,6 +90,23 @@ pub fn derive(cwd: &Path) -> Option<String> {
     // header, and it applies the same rule to the install id — which comes out
     // of a file a person can hand-edit and can be just as unsendable.
     (!key.is_empty()).then_some(key)
+}
+
+/// The canonical form of *cwd*'s `origin` remote — `<owner>/<repo>`, host
+/// dropped — or `None` when there is no origin or it reduces to nothing.
+///
+/// It is BOTH the fallback key and the key of the project map, so the two can
+/// never disagree about which repository a directory is in.
+pub fn canonical_origin(cwd: &Path) -> Option<String> {
+    let remote = origin_remote(&repository_root(cwd))?;
+    let key = canonical_from(&remote, &insteadof_rules());
+    (!key.is_empty()).then_some(key)
+}
+
+/// [`canonical_origin`] for a given *remote* and rewrite table: pure, so the
+/// table of shapes runs without a real gitconfig.
+fn canonical_from(remote: &str, rules: &BTreeMap<String, String>) -> String {
+    normalise_remote(&apply_insteadof(rules, remote))
 }
 
 /// Walk UP from *start* looking for `.yadgar/project-id`.
@@ -322,6 +370,9 @@ fn git_with(args: &[&str], cwd: Option<&Path>, hardening: Hardening) -> Option<S
     let text = String::from_utf8(out.stdout).ok()?.trim().to_string();
     (!text.is_empty()).then_some(text)
 }
+
+pub mod cli;
+mod map;
 
 #[cfg(test)]
 mod tests;

@@ -440,4 +440,52 @@ fn a_context_that_resolved_a_project_offers_no_remedy_for_one() {
         reason.contains(".yadgar/project-id") && reason.contains("origin"),
         "the reason names neither remedy: {reason}"
     );
+    assert!(
+        reason.contains("`yaadgaar project create`"),
+        "the reason does not name the command that creates a private project: {reason}"
+    );
+}
+
+/// ADR-1767: a project the gateway does not register — a private `local/` path,
+/// an org repository nobody registered, or a key naming nothing — names the command that creates the
+/// caller's own project. Any other refusal does not.
+#[tokio::test]
+async fn an_unregistered_project_refusal_names_project_create() {
+    async fn message_for(reason: &str) -> String {
+        let body = serde_json::json!({"jsonrpc":"2.0","id":1,"error":{"code":-32600,
+            "data":{"reason":reason},"message":"no such project"}})
+        .to_string();
+        let (addr, _served) =
+            crate::testserver::answer_once("400 Bad Request", Box::leak(body.into_boxed_str()))
+                .await;
+        let dir = crate::testserver::scratch_dir("refusal-unregistered");
+        let config = Config::new(&dir, format!("http://{addr}/"), "tok".into());
+        let reply = super::forwarded(
+            &reqwest::Client::new(),
+            &config,
+            &a_context_no_derivation_could_produce(),
+            a_tool_call(),
+        )
+        .await
+        .expect("a request with an id is answered");
+        std::fs::remove_dir_all(&dir).ok();
+        let v: serde_json::Value = serde_json::from_str(&reply).unwrap();
+        v["error"]["message"].as_str().unwrap().to_string()
+    }
+    for reason in [
+        "PROJECT_UNREGISTERED_PERSONAL",
+        "PROJECT_UNREGISTERED_ORG",
+        "PROJECT_UNRESOLVABLE",
+    ] {
+        let message = message_for(reason).await;
+        assert!(message.contains("no such project"), "{message}");
+        assert!(
+            message.contains("`yaadgaar project create`"),
+            "{reason}: {message}"
+        );
+    }
+    for reason in ["PROJECT_NOT_MEMBER", "PROJECT_INVALID", "PROJECT_ARCHIVED"] {
+        let message = message_for(reason).await;
+        assert!(!message.contains("project create"), "{reason}: {message}");
+    }
 }

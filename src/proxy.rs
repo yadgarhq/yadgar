@@ -58,11 +58,13 @@ mod watch;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt as _, BufReader};
 
 use crate::config::Config;
-pub(crate) use oneshot::ToolCaller;
+pub(crate) use oneshot::{CallFault, ToolCaller};
 pub(crate) use outcome::Outcome;
 
 use context::{Context, HEADER_INSTANCE, HEADER_PROJECT};
-use replies::{gateway_message, parse_error, rejected_error, retarget, unreachable_error};
+use replies::{
+    create_hint, gateway_message, parse_error, rejected_error, retarget, unreachable_error,
+};
 
 /// How long to wait for the gateway before giving up on one request.
 ///
@@ -306,7 +308,7 @@ fn respond(
             // a degraded answer — it is a permanent one.
             let reply = match failure {
                 Outcome::Answered(_) => unreachable!("handled above"),
-                Outcome::Rejected(status, detail, _) => {
+                Outcome::Rejected(status, detail, reason) => {
                     // OFFLINE, and the tool list is what makes the difference
                     // between "yadgar is down" and "yadgar was never installed"
                     // (D75). Server-side only: a 4xx means this request was
@@ -320,7 +322,10 @@ fn respond(
                             );
                             retarget(&cached, id)
                         }
-                        None => rejected_error(id, status, detail.as_deref(), unsent_project),
+                        None => {
+                            let note = unsent_project.or(create_hint(reason.as_deref()));
+                            rejected_error(id, status, detail.as_deref(), note)
+                        }
                     }
                 }
                 Outcome::Unreachable(e) => match cached.filter(|_| method == CACHEABLE) {

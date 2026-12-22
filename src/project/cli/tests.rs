@@ -706,3 +706,29 @@ fn only_a_project_id_file_can_name_a_local_repository_create() {
         }
     );
 }
+
+/// Review fix 4: `kind` uses the same first-segment rule as resolution, so
+/// `Local/Notes` in a hand-written marker is a local create.
+#[test]
+fn a_marker_kind_is_local_by_the_same_rule_as_resolution() {
+    let f = Fixture::new("cli-plan-marker-kind");
+    let folder = f.folder("notes");
+    std::fs::create_dir_all(folder.join(".yadgar")).unwrap();
+    std::fs::write(folder.join(".yadgar/project-id"), "Local/Notes\n").unwrap();
+    let plan = create::plan(
+        &args(),
+        &f.place(&folder),
+        &f.config_dir,
+        &mut Scripted::none(),
+        &mut Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        plan,
+        Plan::Repo {
+            name: "Local/Notes".into(),
+            kind: create::Kind::Local,
+            display_name: None,
+        }
+    );
+}

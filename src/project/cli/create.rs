@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use super::gateway::{self, Row};
 use super::{load_map, same_name, Conn, Place, ProjectError};
 use crate::printable::printable;
-use crate::project::{canonical, map, named, Named};
+use crate::project::{canonical, first_segment_is_local, map, named, Named};
 
 /// The flags of `create`.
 pub(in crate::project) struct Args {
@@ -96,15 +96,15 @@ pub(in crate::project) fn plan(
         }
         // NEVER THE FOLDER NAME IN ITS PLACE: a third-party checkout must not
         // join a local project by what its folder is called.
-        Named::RefusedOrigin { origin, why } => {
+        Named::Refused { from, key, why } => {
             return Err(ProjectError::Refused(format!(
-                "this repository's `origin` remote reduces to `{}`, which names no \
-                 project: {why}. Its folder name is not used in its place",
-                printable(&origin)
+                "{from} here names `{}`, which names no project: {why}. The folder \
+                 name is not used in its place",
+                printable(&key)
             )))
         }
         Named::File(id) => {
-            let kind = if id.starts_with("local/") {
+            let kind = if first_segment_is_local(&id) {
                 Kind::Local
             } else {
                 Kind::Private

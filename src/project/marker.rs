@@ -1,0 +1,164 @@
+//! `.yadgar/project-id`: the walk up for it, and the rules that decide
+//! whether a marker found there is honoured. Split out of [`super`] along the
+//! seam between finding the marker and naming the project.
+
+use std::path::{Path, PathBuf};
+
+use super::{canonical, first_segment_is_local};
+
+/// Why a marker at *candidate* (in *dir*) naming *id* is ignored, or `None`
+/// when it is honoured.
+///
+/// **A `local/` MARKER IS HONOURED ONLY IN A PLAIN FOLDER, NEVER THROUGH A
+/// LINK.** Inside a git work tree it may have come with a clone, so somebody
+/// else wrote it, and it would route the session into the caller's own local
+/// project. The checks read filesystem metadata only and run no git: git
+/// would read the repository's own config, and a hostile `core.fsmonitor`
+/// runs a command. Every doubt ignores the marker (fails closed). A marker
+/// naming any other project is unchanged: org repositories commit them.
+fn local_marker_refusal(start: &Path, dir: &Path, id: &str) -> Option<&'static str> {
+    if !first_segment_is_local(id) {
+        return None;
+    }
+    let link = |p: &Path| {
+        std::fs::symlink_metadata(p)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(true)
+    };
+    let marker_dir = dir.join(".yadgar");
+    if link(&marker_dir) || link(&marker_dir.join("project-id")) {
+        return Some("it is reached through a symbolic link");
+    }
+    let in_work_tree = start
+        .ancestors()
+        .any(|d| std::fs::symlink_metadata(d.join(".git")).is_ok());
+    in_work_tree.then_some("it is inside a git work tree")
+}
+
+/// What the walk up for `.yadgar/project-id` found.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Marker {
+    Absent,
+    /// The trimmed contents, which may be empty.
+    Found(String),
+    /// The file exists and cannot be read as text.
+    Unreadable(PathBuf),
+    /// Naming a `local/` project inside a git work tree or through a link:
+    /// ignored, and the walk ends as for an empty file.
+    Ignored(PathBuf),
+}
+
+/// Walk UP from *start* looking for `.yadgar/project-id`.
+///
+/// An ancestor's file overrides remote derivation, which is what makes a
+/// monorepo subproject and a fresh checkout with no remote workable at all.
+///
+/// **THE FIRST FILE FOUND ENDS THE WALK, EVEN WHEN IT IS EMPTY**, and the
+/// caller then falls through to the git remote. That is what
+/// `_walk_project_id_file` does — it returns the first file's stripped contents
+/// unconditionally, and `mint_project_id`'s `if override:` is falsy for `""` —
+/// so an empty file means "I have nothing to say, use the remote". While this
+/// kept walking, a grandparent's file won instead, and Python and Rust named
+/// one repository two ways.
+///
+/// **A FILE THAT CANNOT BE READ ALSO ENDS THE WALK** (#1069 item 1), and names
+/// nothing: it is not the same as one that is not there, and reading past it
+/// would quietly use a different key than the one somebody wrote.
+pub(crate) fn marker(start: &Path) -> Marker {
+    marker_as(start, effective_uid())
+}
+
+/// [`marker`], with this process's effective uid handed in: the seam that
+/// lets a test see a marker another user owns without `chown`.
+pub(crate) fn marker_as(start: &Path, me: Option<u32>) -> Marker {
+    let start = canonical(start);
+    for dir in start.ancestors() {
+        let marker_dir = dir.join(".yadgar");
+        let candidate = marker_dir.join("project-id");
+        // METADATA, NOT `is_file`: `is_file` is `false` for a file this
+        // process may not look at (EACCES), and the walk would pass over a
+        // marker it cannot read. Only NotFound means absent.
+        let inspected =
+            std::fs::symlink_metadata(&marker_dir).and_then(|_| std::fs::metadata(&candidate));
+        match inspected {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Marker::Unreadable(candidate),
+            Ok(meta) if !meta.is_file() => continue,
+            Ok(_) => {}
+        }
+        if let Some(owner) = foreign_owner(&marker_dir, &candidate, me) {
+            tracing::warn!(
+                "{} is owned by uid {owner}, not by this user, so it is skipped",
+                candidate.display()
+            );
+            continue;
+        }
+        return read_marker(&start, dir, candidate);
+    }
+    Marker::Absent
+}
+
+/// The owner of `.yadgar` or of `project-id` when it is not *me*, read
+/// without following a link. Fails closed: an unknown uid, or a metadata
+/// read that fails, counts as foreign (`u32::MAX`). Windows has no uid, and
+/// keeps the earlier behaviour.
+#[cfg(unix)]
+fn foreign_owner(marker_dir: &Path, candidate: &Path, me: Option<u32>) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    let Some(me) = me else {
+        return Some(u32::MAX);
+    };
+    [marker_dir, candidate]
+        .into_iter()
+        .find_map(|path| match std::fs::symlink_metadata(path) {
+            Ok(meta) if meta.uid() == me => None,
+            Ok(meta) => Some(meta.uid()),
+            Err(_) => Some(u32::MAX),
+        })
+}
+
+#[cfg(not(unix))]
+fn foreign_owner(_: &Path, _: &Path, _: Option<u32>) -> Option<u32> {
+    None
+}
+
+/// Read the marker at *candidate*, in *dir*, found walking up from *start*.
+fn read_marker(start: &Path, dir: &Path, candidate: PathBuf) -> Marker {
+    let body = match std::fs::read_to_string(&candidate) {
+        Ok(body) => body,
+        Err(_) => return Marker::Unreadable(candidate),
+    };
+    if let Some(why) = local_marker_refusal(start, dir, &body) {
+        tracing::warn!(
+            "{} names the local project `{}`, and {why}, so it is ignored. To give \
+             a plain folder a project, run `yaadgaar project create` there",
+            candidate.display(),
+            body.trim()
+        );
+        return Marker::Ignored(candidate);
+    }
+    Marker::Found(body.trim().to_string())
+}
+
+/// This process's effective uid, read from a probe file it creates in the
+/// temporary directory: `libc::geteuid` is `unsafe`, and `unsafe_code` is
+/// forbidden (as in `config::private::check_owner`). Read once. `None` when
+/// the probe cannot be made; [`marker`] then skips every marker.
+#[cfg(unix)]
+pub(crate) fn effective_uid() -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    static UID: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *UID.get_or_init(|| {
+        let dir = std::env::temp_dir();
+        let names = crate::config::temp_names(&dir, ".yaadgaar-uid-probe");
+        let (path, file) = crate::config::create_first_free(names).ok()?;
+        let uid = file.metadata().ok().map(|m| m.uid());
+        let _ = std::fs::remove_file(&path);
+        uid
+    })
+}
+
+#[cfg(not(unix))]
+pub(crate) fn effective_uid() -> Option<u32> {
+    None
+}

@@ -785,31 +785,114 @@ fn a_symlinked_local_marker_is_ignored() {
     std::fs::remove_dir_all(&root).ok();
 }
 
-/// No git command the client runs may run a repository's `core.fsmonitor`.
+/// Every git invocation turns off `core.fsmonitor` and hooks, hardened or
+/// not: the argv `git_with` builds carries both `-c` flags.
+#[test]
+fn every_git_command_turns_off_fsmonitor_and_hooks() {
+    for hardening in [Hardening::On, Hardening::Off] {
+        let command = git_command(&["config", "remote.origin.url"], None, hardening);
+        let argv: Vec<String> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        for flag in ["core.fsmonitor=false", "core.hooksPath=/dev/null"] {
+            let at = argv.iter().position(|a| a == flag);
+            assert!(
+                at.is_some_and(|i| i > 0 && argv[i - 1] == "-c"),
+                "{flag} missing: {argv:?}"
+            );
+        }
+    }
+}
+
+/// Review fix 1: a marker the walk cannot inspect stops the walk and names
+/// no project, rather than being passed over for an ancestor's or the origin.
 #[cfg(unix)]
 #[test]
-fn resolution_never_runs_a_repositorys_fsmonitor() {
+fn a_marker_directory_that_cannot_be_entered_stops_the_walk() {
     use std::os::unix::fs::PermissionsExt;
-    let root = crate::testserver::scratch_dir("project-fsmonitor");
+    let root = crate::testserver::scratch_dir("project-marker-eacces");
     let config = root.join("config");
     let repo = root.join("repo");
     repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
-    let ran = root.join("fsmonitor-ran");
-    let script = root.join("fsmonitor.sh");
-    std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-    fixture_git(
-        &repo,
-        &["config", "core.fsmonitor", script.to_str().unwrap()],
-    );
     std::fs::create_dir_all(repo.join(".yadgar")).unwrap();
-    std::fs::write(repo.join(".yadgar/project-id"), "local/notes\n").unwrap();
-    fixture_git(&repo, &["add", "-f", ".yadgar/project-id"]);
-    std::fs::remove_file(&ran).ok();
+    std::fs::write(repo.join(".yadgar/project-id"), "owner/other\n").unwrap();
+    std::fs::set_permissions(repo.join(".yadgar"), std::fs::Permissions::from_mode(0o000)).unwrap();
 
-    let _ = resolve(&repo, &config);
-    let _ = engine_key(&repo);
+    let found = resolve(&repo, &config);
 
-    assert!(!ran.exists(), "resolution ran the repository's fsmonitor");
+    std::fs::set_permissions(repo.join(".yadgar"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let file = canonical(&repo).join(".yadgar").join("project-id");
+    assert_eq!(found, Resolution::Unreadable(file));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_marker_file_that_cannot_be_read_stops_the_walk() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = crate::testserver::scratch_dir("project-marker-mode-000");
+    let config = root.join("config");
+    let repo = root.join("repo");
+    repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+    std::fs::create_dir_all(repo.join(".yadgar")).unwrap();
+    let file = repo.join(".yadgar/project-id");
+    std::fs::write(&file, "owner/other\n").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let found = resolve(&repo, &config);
+
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(found, Resolution::Unreadable(canonical(&file)));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Review fix 2: a marker another user owns is skipped, as if absent. The
+/// effective uid is the seam: the test cannot chown.
+#[cfg(unix)]
+#[test]
+fn a_marker_another_user_owns_is_skipped() {
+    let root = crate::testserver::scratch_dir("project-marker-owner");
+    let folder = root.join("notes");
+    std::fs::create_dir_all(folder.join(".yadgar")).unwrap();
+    std::fs::write(folder.join(".yadgar/project-id"), "owner/repo\n").unwrap();
+    let me = effective_uid().expect("this process's uid");
+
+    assert_eq!(
+        marker_as(&folder, Some(me)),
+        Marker::Found("owner/repo".into())
+    );
+    assert_eq!(marker_as(&folder, Some(me.wrapping_add(1))), Marker::Absent);
+    // An unknown uid fails closed.
+    assert_eq!(marker_as(&folder, None), Marker::Absent);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Review fix 3: a key with a `.` or `..` segment names no project, from a
+/// marker or from an origin.
+#[test]
+fn a_key_with_a_dot_segment_names_no_project() {
+    let root = crate::testserver::scratch_dir("project-dot-segments");
+    let config = root.join("config");
+    let folder = root.join("notes");
+    std::fs::create_dir_all(folder.join(".yadgar")).unwrap();
+    for value in ["./local/x", "x/../local/x", "a/./b"] {
+        std::fs::write(folder.join(".yadgar/project-id"), format!("{value}\n")).unwrap();
+        assert!(
+            matches!(named(&folder), Named::Refused { .. }),
+            "{value:?}: {:?}",
+            named(&folder)
+        );
+        assert_eq!(derive(&folder, &config), None, "{value:?}");
+    }
+    let repo = root.join("repo");
+    repo_with_origin(&repo, "git@sentinel-forge:./local/x.git");
+    assert!(
+        matches!(named(&repo), Named::Refused { .. }),
+        "{:?}",
+        named(&repo)
+    );
+    assert_eq!(derive(&repo, &config), None);
+    assert_eq!(engine_key(&repo), None);
     std::fs::remove_dir_all(&root).ok();
 }

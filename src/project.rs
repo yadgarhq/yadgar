@@ -136,17 +136,16 @@ enum Source {
     Unreadable(PathBuf),
 }
 
-/// [`named`], as resolution reads it: a refused origin names nothing, and
-/// the warning names the origin and the reason.
+/// [`named`], as resolution reads it: a refused key names nothing, and the
+/// warning names where it came from and the reason.
 fn source(cwd: &Path) -> Option<Source> {
     match named(cwd) {
         Named::File(id) => Some(Source::File(id)),
         Named::Origin(key) => Some(Source::Origin(key)),
         Named::Unreadable(path) => Some(Source::Unreadable(path)),
-        Named::RefusedOrigin { origin, why } => {
+        Named::Refused { from, key, why } => {
             tracing::warn!(
-                "the `origin` remote of {} reduces to `{origin}`, which names no project: \
-                 {why}",
+                "{from} for {} names `{key}`, which names no project: {why}",
                 cwd.display()
             );
             None
@@ -165,8 +164,13 @@ pub(crate) enum Named {
     Origin(String),
     /// A `.yadgar/project-id` that exists and cannot be read.
     Unreadable(PathBuf),
-    /// An origin [`origin_refusal`] refused: it names no project.
-    RefusedOrigin { origin: String, why: &'static str },
+    /// A key that names no project: an origin [`origin_refusal`] refused,
+    /// or a marker with a `.` or `..` segment. *from* says which, in words.
+    Refused {
+        from: String,
+        key: String,
+        why: &'static str,
+    },
     /// Neither: a plain folder, or a repository with no origin.
     Nothing,
 }
@@ -177,14 +181,27 @@ pub(crate) enum Named {
 /// derivable". So does an ignored `local/` marker ([`marker`]).
 pub(crate) fn named(cwd: &Path) -> Named {
     match marker(cwd) {
-        Marker::Found(id) if !id.is_empty() => return Named::File(id),
+        Marker::Found(id) if !id.is_empty() => {
+            return match dot_segment(&id) {
+                Some(why) => Named::Refused {
+                    from: "`.yadgar/project-id`".to_string(),
+                    key: id,
+                    why,
+                },
+                None => Named::File(id),
+            };
+        }
         Marker::Unreadable(path) => return Named::Unreadable(path),
         Marker::Found(_) | Marker::Absent | Marker::Ignored(_) => {}
     }
     match canonical_origin(cwd) {
         None => Named::Nothing,
         Some(key) => match origin_refusal(&key) {
-            Some(why) => Named::RefusedOrigin { origin: key, why },
+            Some(why) => Named::Refused {
+                from: "the `origin` remote".to_string(),
+                key,
+                why,
+            },
             None => Named::Origin(key),
         },
     }
@@ -205,11 +222,28 @@ pub(crate) fn origin_refusal(key: &str) -> Option<&'static str> {
     if key.split('/').any(str::is_empty) {
         return Some("it has an empty path segment");
     }
-    let first = key.trim_start_matches('/').split('/').next().unwrap_or("");
-    if first.eq_ignore_ascii_case("local") {
+    if let Some(why) = dot_segment(key) {
+        return Some(why);
+    }
+    if first_segment_is_local(key) {
         return Some("its first segment is `local`, which names your own local projects");
     }
     None
+}
+
+/// Why *key* names no project for a `.` or `..` path segment, or `None`.
+fn dot_segment(key: &str) -> Option<&'static str> {
+    key.split('/')
+        .any(|segment| matches!(segment.trim(), "." | ".."))
+        .then_some("it has a `.` or `..` path segment")
+}
+
+/// Whether *key*'s first segment, after trimming and leading slashes, is
+/// `local` in any letter case. THE ONE RULE for "this names a local
+/// project": resolution's marker check and `project create`'s kind use it.
+pub(crate) fn first_segment_is_local(key: &str) -> bool {
+    let first = key.trim().trim_start_matches('/').split('/').next();
+    first.is_some_and(|f| f.eq_ignore_ascii_case("local"))
 }
 
 /// The canonical form of *cwd*'s `origin` remote — `<owner>/<repo>`, host
@@ -224,94 +258,6 @@ pub fn canonical_origin(cwd: &Path) -> Option<String> {
 /// table of shapes runs without a real gitconfig.
 fn canonical_from(remote: &str, rules: &BTreeMap<String, String>) -> String {
     normalise_remote(&apply_insteadof(rules, remote))
-}
-
-/// Why a marker at *candidate* (in *dir*) naming *id* is ignored, or `None`
-/// when it is honoured.
-///
-/// **A `local/` MARKER IS HONOURED ONLY IN A PLAIN FOLDER, NEVER THROUGH A
-/// LINK.** Inside a git work tree it may have come with a clone, so somebody
-/// else wrote it, and it would route the session into the caller's own local
-/// project. The checks read filesystem metadata only and run no git: git
-/// would read the repository's own config, and a hostile `core.fsmonitor`
-/// runs a command. Every doubt ignores the marker (fails closed). A marker
-/// naming any other project is unchanged: org repositories commit them.
-fn local_marker_refusal(start: &Path, dir: &Path, id: &str) -> Option<&'static str> {
-    let first = id
-        .trim()
-        .trim_start_matches('/')
-        .split('/')
-        .next()
-        .unwrap_or("");
-    if !first.eq_ignore_ascii_case("local") {
-        return None;
-    }
-    let link = |p: &Path| {
-        std::fs::symlink_metadata(p)
-            .map(|m| m.file_type().is_symlink())
-            .unwrap_or(true)
-    };
-    let marker_dir = dir.join(".yadgar");
-    if link(&marker_dir) || link(&marker_dir.join("project-id")) {
-        return Some("it is reached through a symbolic link");
-    }
-    let in_work_tree = start
-        .ancestors()
-        .any(|d| std::fs::symlink_metadata(d.join(".git")).is_ok());
-    in_work_tree.then_some("it is inside a git work tree")
-}
-
-/// What the walk up for `.yadgar/project-id` found.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Marker {
-    Absent,
-    /// The trimmed contents, which may be empty.
-    Found(String),
-    /// The file exists and cannot be read as text.
-    Unreadable(PathBuf),
-    /// Naming a `local/` project inside a git work tree or through a link:
-    /// ignored, and the walk ends as for an empty file.
-    Ignored(PathBuf),
-}
-
-/// Walk UP from *start* looking for `.yadgar/project-id`.
-///
-/// An ancestor's file overrides remote derivation, which is what makes a
-/// monorepo subproject and a fresh checkout with no remote workable at all.
-///
-/// **THE FIRST FILE FOUND ENDS THE WALK, EVEN WHEN IT IS EMPTY**, and the
-/// caller then falls through to the git remote. That is what
-/// `_walk_project_id_file` does — it returns the first file's stripped contents
-/// unconditionally, and `mint_project_id`'s `if override:` is falsy for `""` —
-/// so an empty file means "I have nothing to say, use the remote". While this
-/// kept walking, a grandparent's file won instead, and Python and Rust named
-/// one repository two ways.
-///
-/// **A FILE THAT CANNOT BE READ ALSO ENDS THE WALK** (#1069 item 1), and names
-/// nothing: it is not the same as one that is not there, and reading past it
-/// would quietly use a different key than the one somebody wrote.
-pub(crate) fn marker(start: &Path) -> Marker {
-    let start = canonical(start);
-    for dir in start.ancestors() {
-        let candidate = dir.join(".yadgar").join("project-id");
-        if candidate.is_file() {
-            let body = match std::fs::read_to_string(&candidate) {
-                Ok(body) => body,
-                Err(_) => return Marker::Unreadable(candidate),
-            };
-            if let Some(why) = local_marker_refusal(&start, dir, &body) {
-                tracing::warn!(
-                    "{} names the local project `{}`, and {why}, so it is ignored. To \
-                     give a plain folder a project, run `yaadgaar project create` there",
-                    candidate.display(),
-                    body.trim()
-                );
-                return Marker::Ignored(candidate);
-            }
-            return Marker::Found(body.trim().to_string());
-        }
-    }
-    Marker::Absent
 }
 
 /// The repository root for *cwd*, or *cwd* itself when there is none.
@@ -364,6 +310,17 @@ enum Hardening {
 }
 
 fn git_with(args: &[&str], cwd: Option<&Path>, hardening: Hardening) -> Option<String> {
+    let out = git_command(args, cwd, hardening).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(out.stdout).ok()?.trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// The git command [`git_with`] runs, built and not run: the seam a test
+/// reads the argv from.
+fn git_command(args: &[&str], cwd: Option<&Path>, hardening: Hardening) -> Command {
     let mut command = Command::new("git");
     // ON EVERY CALL: no repository's `core.fsmonitor` or hooks may run. None
     // of the calls here reads the index or the work tree (`rev-parse
@@ -397,17 +354,18 @@ fn git_with(args: &[&str], cwd: Option<&Path>, hardening: Hardening) -> Option<S
     if let Some(cwd) = cwd {
         command.arg("-C").arg(cwd);
     }
-    let out = command.args(args).output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let text = String::from_utf8(out.stdout).ok()?.trim().to_string();
-    (!text.is_empty()).then_some(text)
+    command.args(args);
+    command
 }
 
 pub mod cli;
 mod map;
+mod marker;
 mod remote;
+
+#[cfg(test)]
+use marker::{effective_uid, marker_as};
+pub(crate) use marker::{marker, Marker};
 
 #[cfg(test)]
 use remote::insteadof_rules_from;

@@ -659,24 +659,15 @@ async fn a_repository_with_a_refused_origin_is_refused_and_posts_nothing() {
     }
 }
 
-/// A tracked marker naming a local project is ignored by create too: the
+/// A `local/` marker inside a git work tree is ignored by create too: the
 /// origin names the project.
 #[tokio::test]
-async fn create_ignores_a_tracked_project_id_file_naming_a_local_project() {
-    let f = Fixture::new("cli-create-marker-tracked");
+async fn create_ignores_a_local_marker_inside_a_git_work_tree() {
+    let f = Fixture::new("cli-create-marker-in-repo");
     let repo = f.root.join("repo");
     crate::project::tests::repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
     std::fs::create_dir_all(repo.join(".yadgar")).unwrap();
     std::fs::write(repo.join(".yadgar/project-id"), "local/notes\n").unwrap();
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(&repo)
-        .args(["add", "-f", ".yadgar/project-id"])
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .output()
-        .unwrap();
-    assert!(out.status.success());
     let (addr, served) =
         crate::testserver::answer_once("200 OK", row("owner/repo", "private", "active", false))
             .await;

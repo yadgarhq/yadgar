@@ -174,7 +174,7 @@ pub(crate) enum Named {
 /// AN EMPTY FILE FALLS THROUGH TO THE REMOTE, exactly as `mint_project_id`
 /// does: it reads the first `.yadgar/project-id` it finds and its
 /// `if override:` is falsy for `""`. The file says "nothing", not "nothing is
-/// derivable". So does a tracked file naming a `local/` project ([`marker`]).
+/// derivable". So does an ignored `local/` marker ([`marker`]).
 pub(crate) fn named(cwd: &Path) -> Named {
     match marker(cwd) {
         Marker::Found(id) if !id.is_empty() => return Named::File(id),
@@ -226,20 +226,39 @@ fn canonical_from(remote: &str, rules: &BTreeMap<String, String>) -> String {
     normalise_remote(&apply_insteadof(rules, remote))
 }
 
-/// Whether *id* names a `local/` project and `<dir>/.yadgar/project-id` is
-/// tracked by git there. A tracked marker came with the clone, so somebody
-/// else wrote it; only an untracked, hand-written one may name a local
-/// project. A tracked marker naming an org project is unchanged: org
-/// repositories commit them on purpose.
-fn tracked_local(dir: &Path, id: &str) -> bool {
-    let first = id.trim_start_matches('/').split('/').next().unwrap_or("");
-    first.eq_ignore_ascii_case("local")
-        && git_with(
-            &["ls-files", "--error-unmatch", ".yadgar/project-id"],
-            Some(dir),
-            Hardening::On,
-        )
-        .is_some()
+/// Why a marker at *candidate* (in *dir*) naming *id* is ignored, or `None`
+/// when it is honoured.
+///
+/// **A `local/` MARKER IS HONOURED ONLY IN A PLAIN FOLDER, NEVER THROUGH A
+/// LINK.** Inside a git work tree it may have come with a clone, so somebody
+/// else wrote it, and it would route the session into the caller's own local
+/// project. The checks read filesystem metadata only and run no git: git
+/// would read the repository's own config, and a hostile `core.fsmonitor`
+/// runs a command. Every doubt ignores the marker (fails closed). A marker
+/// naming any other project is unchanged: org repositories commit them.
+fn local_marker_refusal(start: &Path, dir: &Path, id: &str) -> Option<&'static str> {
+    let first = id
+        .trim()
+        .trim_start_matches('/')
+        .split('/')
+        .next()
+        .unwrap_or("");
+    if !first.eq_ignore_ascii_case("local") {
+        return None;
+    }
+    let link = |p: &Path| {
+        std::fs::symlink_metadata(p)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(true)
+    };
+    let marker_dir = dir.join(".yadgar");
+    if link(&marker_dir) || link(&marker_dir.join("project-id")) {
+        return Some("it is reached through a symbolic link");
+    }
+    let in_work_tree = start
+        .ancestors()
+        .any(|d| std::fs::symlink_metadata(d.join(".git")).is_ok());
+    in_work_tree.then_some("it is inside a git work tree")
 }
 
 /// What the walk up for `.yadgar/project-id` found.
@@ -250,8 +269,8 @@ pub(crate) enum Marker {
     Found(String),
     /// The file exists and cannot be read as text.
     Unreadable(PathBuf),
-    /// Tracked by git and naming a `local/` project: ignored, and the walk
-    /// ends as for an empty file.
+    /// Naming a `local/` project inside a git work tree or through a link:
+    /// ignored, and the walk ends as for an empty file.
     Ignored(PathBuf),
 }
 
@@ -272,23 +291,24 @@ pub(crate) enum Marker {
 /// nothing: it is not the same as one that is not there, and reading past it
 /// would quietly use a different key than the one somebody wrote.
 pub(crate) fn marker(start: &Path) -> Marker {
-    for dir in canonical(start).ancestors() {
+    let start = canonical(start);
+    for dir in start.ancestors() {
         let candidate = dir.join(".yadgar").join("project-id");
         if candidate.is_file() {
-            return match std::fs::read_to_string(&candidate) {
-                Ok(body) if tracked_local(dir, body.trim()) => {
-                    tracing::warn!(
-                        "{} is tracked by git and names the local project `{}`; a \
-                         committed file may not name your own local project, so it is \
-                         ignored",
-                        candidate.display(),
-                        body.trim()
-                    );
-                    Marker::Ignored(candidate)
-                }
-                Ok(body) => Marker::Found(body.trim().to_string()),
-                Err(_) => Marker::Unreadable(candidate),
+            let body = match std::fs::read_to_string(&candidate) {
+                Ok(body) => body,
+                Err(_) => return Marker::Unreadable(candidate),
             };
+            if let Some(why) = local_marker_refusal(&start, dir, &body) {
+                tracing::warn!(
+                    "{} names the local project `{}`, and {why}, so it is ignored. To \
+                     give a plain folder a project, run `yaadgaar project create` there",
+                    candidate.display(),
+                    body.trim()
+                );
+                return Marker::Ignored(candidate);
+            }
+            return Marker::Found(body.trim().to_string());
         }
     }
     Marker::Absent
@@ -345,6 +365,15 @@ enum Hardening {
 
 fn git_with(args: &[&str], cwd: Option<&Path>, hardening: Hardening) -> Option<String> {
     let mut command = Command::new("git");
+    // ON EVERY CALL: no repository's `core.fsmonitor` or hooks may run. None
+    // of the calls here reads the index or the work tree (`rev-parse
+    // --show-toplevel`, `config`), and these flags keep it so if one ever does.
+    command.args([
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.hooksPath=/dev/null",
+    ]);
     if hardening == Hardening::On {
         // A hostile `.git/config` in a directory somebody was handed can set
         // `core.fsmonitor` or `core.sshCommand` and get arbitrary commands run

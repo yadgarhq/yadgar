@@ -722,29 +722,94 @@ fn the_origin_rule_refuses_whitespace_empty_segments_and_local() {
     }
 }
 
-/// Rule 2: a `.yadgar/project-id` that git tracks may not name a `local/`
-/// project; it is ignored and the origin answers. Untracked, it is the
-/// override; tracked and naming an org project, it is unchanged.
+/// Rule 2: a `.yadgar/project-id` naming a `local/` project is honoured
+/// only outside a git work tree, found by filesystem metadata alone.
 #[test]
-fn a_tracked_project_id_file_naming_a_local_project_is_ignored() {
-    let root = crate::testserver::scratch_dir("project-marker-tracked");
+fn a_local_marker_inside_a_git_work_tree_is_ignored() {
+    let root = crate::testserver::scratch_dir("project-marker-local-git");
     let config = root.join("config");
     let repo = root.join("repo");
     repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+    let sub = repo.join("sub");
+    std::fs::create_dir_all(sub.join(".yadgar")).unwrap();
+    for value in ["local/notes\n", "Local/Notes\n", " /local/x\n"] {
+        std::fs::write(sub.join(".yadgar/project-id"), value).unwrap();
+        assert_eq!(
+            derive(&sub, &config).as_deref(),
+            Some("owner/repo"),
+            "{value:?}"
+        );
+        assert_eq!(engine_key(&sub).as_deref(), Some("owner/repo"), "{value:?}");
+    }
+    // A non-local marker in a repository is unchanged.
+    std::fs::write(sub.join(".yadgar/project-id"), "yadgarhq/docs\n").unwrap();
+    assert_eq!(derive(&sub, &config).as_deref(), Some("yadgarhq/docs"));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_local_marker_in_a_plain_folder_is_honoured() {
+    let root = crate::testserver::scratch_dir("project-marker-local-plain");
+    let config = root.join("config");
+    let folder = root.join("notes");
+    std::fs::create_dir_all(folder.join(".yadgar")).unwrap();
+    std::fs::write(folder.join(".yadgar/project-id"), "local/notes\n").unwrap();
+    assert_eq!(derive(&folder, &config).as_deref(), Some("local/notes"));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_local_marker_is_ignored() {
+    let root = crate::testserver::scratch_dir("project-marker-local-symlink");
+    let config = root.join("config");
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join(".yadgar")).unwrap();
+    std::fs::write(elsewhere.join(".yadgar/project-id"), "local/notes\n").unwrap();
+
+    // The directory `.yadgar` is a link.
+    let a = root.join("a");
+    std::fs::create_dir_all(&a).unwrap();
+    std::os::unix::fs::symlink(elsewhere.join(".yadgar"), a.join(".yadgar")).unwrap();
+    assert_eq!(derive(&a, &config), None);
+
+    // The file `project-id` is a link.
+    let b = root.join("b");
+    std::fs::create_dir_all(b.join(".yadgar")).unwrap();
+    std::os::unix::fs::symlink(
+        elsewhere.join(".yadgar/project-id"),
+        b.join(".yadgar/project-id"),
+    )
+    .unwrap();
+    assert_eq!(derive(&b, &config), None);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// No git command the client runs may run a repository's `core.fsmonitor`.
+#[cfg(unix)]
+#[test]
+fn resolution_never_runs_a_repositorys_fsmonitor() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = crate::testserver::scratch_dir("project-fsmonitor");
+    let config = root.join("config");
+    let repo = root.join("repo");
+    repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+    let ran = root.join("fsmonitor-ran");
+    let script = root.join("fsmonitor.sh");
+    std::fs::write(&script, format!("#!/bin/sh\ntouch '{}'\n", ran.display())).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    fixture_git(
+        &repo,
+        &["config", "core.fsmonitor", script.to_str().unwrap()],
+    );
     std::fs::create_dir_all(repo.join(".yadgar")).unwrap();
     std::fs::write(repo.join(".yadgar/project-id"), "local/notes\n").unwrap();
-
-    // Untracked: the hand-written override.
-    assert_eq!(derive(&repo, &config).as_deref(), Some("local/notes"));
-
     fixture_git(&repo, &["add", "-f", ".yadgar/project-id"]);
-    assert_eq!(derive(&repo, &config).as_deref(), Some("owner/repo"));
-    assert_eq!(engine_key(&repo).as_deref(), Some("owner/repo"));
+    std::fs::remove_file(&ran).ok();
 
-    std::fs::write(repo.join(".yadgar/project-id"), "Local/Notes\n").unwrap();
-    assert_eq!(derive(&repo, &config).as_deref(), Some("owner/repo"));
+    let _ = resolve(&repo, &config);
+    let _ = engine_key(&repo);
 
-    std::fs::write(repo.join(".yadgar/project-id"), "yadgarhq/docs\n").unwrap();
-    assert_eq!(derive(&repo, &config).as_deref(), Some("yadgarhq/docs"));
+    assert!(!ran.exists(), "resolution ran the repository's fsmonitor");
     std::fs::remove_dir_all(&root).ok();
 }

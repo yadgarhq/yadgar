@@ -1,51 +1,79 @@
-//! `yaadgaar project create` — create the caller's own private project for
-//! this repository, and remember it (ADR-1767).
+//! `yaadgaar project ...` — the one way a project comes to exist, and the
+//! commands that manage the caller's own projects (ADR-1784 R4/R5, ADR-1785
+//! OQ7-OQ10).
 //!
-//! The gateway's `create_project {repo, display_name?}` creates
-//! `local/<caller-uuid>/<owner>/<repo>` and answers its path; a repeat answers
-//! the same row. This command derives `<owner>/<repo>` from the working
-//! directory's `origin` exactly as [`super::derive`] does, calls the tool, and
-//! writes the answer into the project map, so every later session in any clone
-//! or worktree of the repository names that project.
+//! - `create` deduces the name: a repository's `.yadgar/project-id` or origin,
+//!   a plain folder's `local/<folder name>`. It posts `/project/create` and,
+//!   for a folder, adds one line to the project map ([`super::map`]).
+//! - `list` shows the caller's own projects and this machine's map lines.
+//! - `forget <path>` removes one map line. Nothing is sent.
+//! - `rename`, `archive` and `unarchive` post their route; `rename` also
+//!   rewrites a map line that named the old name.
 //!
-//! **NOTHING IS GUESSED.** No origin is a refusal before anything is sent: a
-//! project created for a name this command made up is a project nobody asked
-//! for (ADR-0227). A project map that will not load is refused before the call
-//! too, so no project is created whose path cannot be written down. It is
-//! never run automatically; a person runs it.
+//! **THE CALLS ARE HTTP, NOT MCP TOOLS.** `create_project` left the gateway's
+//! catalogue (R4); the four routes are attested like `/auth/whoami`, so no
+//! agent's tool list names them. `list` reads the `list_projects` tool, which
+//! takes no project header.
 //!
-//! **THE CALL CARRIES NO `x-yadgar-project`.** The tool is unscoped: it is how
-//! a project comes to exist, so there is no project to name yet.
+//! **NOTHING IS GUESSED.** Every refusal this client can decide alone —
+//! a guarded folder, an illegal name, a clash, `--name` in a repository —
+//! happens before any request, and says what to run instead.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
-use serde_json::{json, Value};
 
 use crate::config::Config;
-use crate::printable::printable;
-use crate::proxy::{CallFault, ToolCaller};
 
-/// The gateway tool this command calls.
-const TOOL: &str = "create_project";
+#[path = "cli/create.rs"]
+mod create;
+#[path = "cli/gateway.rs"]
+mod gateway;
+#[path = "cli/manage.rs"]
+mod manage;
+
+pub(crate) use create::refused_folder;
 
 #[derive(Subcommand)]
 pub enum ProjectCommand {
-    /// Create your own private project for this repository, and use it.
+    /// Create your own project for this repository or folder, and use it.
     ///
-    /// Reads the repository's `origin`, asks the gateway to create
-    /// `local/<your uuid>/<owner>/<repo>` (a repeat returns the same project),
-    /// and records it in `project-map.json` in the client config directory.
-    /// Every clone and worktree with the same origin then uses it. A
-    /// `.yadgar/project-id` file still wins over the map.
+    /// In a repository the name is its `.yadgar/project-id`, else its
+    /// `origin` (`<owner>/<repo>`). In a plain folder it is
+    /// `local/<folder name>`, and the folder is added to `project-map.json`
+    /// in the client config directory. A repeat returns the same project.
     Create {
+        /// A plain folder's name, as `<segment>` or `local/<segment>`.
+        /// Refused in a repository: write `.yadgar/project-id` there instead.
+        #[arg(long)]
+        name: Option<String>,
+        /// Map this folder to the name even when another folder on this
+        /// machine maps to it; that other line is removed (a move).
+        #[arg(long)]
+        join: bool,
+        /// Allow a folder inside a folder that is already mapped.
+        #[arg(long)]
+        nested: bool,
         /// A display name for the project, sent to the gateway as is.
         #[arg(long = "display-name")]
         display_name: Option<String>,
     },
+    /// List your own projects and this machine's map lines.
+    List,
+    /// Remove the map line for one folder. Nothing is sent to the gateway.
+    Forget {
+        /// The mapped folder.
+        path: PathBuf,
+    },
+    /// Rename one of your own projects; the old name stays as an alias.
+    Rename { from: String, to: String },
+    /// Archive one of your own projects: reads answer, writes are refused.
+    Archive { name: String },
+    /// Unarchive one of your own projects.
+    Unarchive { name: String },
 }
 
-/// Why `project create` failed.
+/// Why a `project` command failed. The exit status is non-zero for each.
 #[derive(Debug, thiserror::Error)]
 pub enum ProjectError {
     #[error(transparent)]
@@ -54,12 +82,10 @@ pub enum ProjectError {
     Trust(#[from] crate::trust::TrustError),
     #[error("cannot determine the current directory: {0}")]
     Cwd(std::io::Error),
-    #[error(
-        "{0} has no usable `origin` remote, so there is no repository to name; nothing \
-         was sent. Run this in a checkout whose `origin` names the repository."
-    )]
-    NoOrigin(String),
-    #[error("{0}; nothing was written")]
+    /// Decided here, before any request: nothing was sent.
+    #[error("{0}; nothing was sent")]
+    Refused(String),
+    #[error("{0}")]
     Gateway(String),
     #[error("{0}")]
     Map(String),
@@ -67,107 +93,105 @@ pub enum ProjectError {
     Output(#[from] std::io::Error),
 }
 
+/// A logged-in client, ready to call the gateway.
+pub(super) struct Conn {
+    pub client: reqwest::Client,
+    pub config: Config,
+}
+
+impl Conn {
+    fn load() -> Result<Self, ProjectError> {
+        let config = Config::load()?;
+        let client = crate::trust::client(config.ca_pem(), Some(crate::proxy::REQUEST_TIMEOUT))?;
+        Ok(Self { client, config })
+    }
+}
+
+/// Where this command runs: the directory, and the folders `create` refuses.
+pub(super) struct Place {
+    pub cwd: PathBuf,
+    /// `$HOME`, refused as a project folder.
+    pub home: Option<PathBuf>,
+    /// The temporary directories, refused as project folders.
+    pub temp: Vec<PathBuf>,
+}
+
+impl Place {
+    fn here() -> Result<Self, ProjectError> {
+        Ok(Self {
+            cwd: std::env::current_dir().map_err(ProjectError::Cwd)?,
+            home: dirs::home_dir(),
+            temp: vec![PathBuf::from("/tmp"), std::env::temp_dir()],
+        })
+    }
+}
+
 /// Run a `project` subcommand in the current directory.
 pub async fn run(command: ProjectCommand) -> Result<(), ProjectError> {
-    let ProjectCommand::Create { display_name } = command;
-    let config = Config::load()?;
-    let client = crate::trust::client(config.ca_pem(), Some(crate::proxy::REQUEST_TIMEOUT))?;
-    let cwd = std::env::current_dir().map_err(ProjectError::Cwd)?;
-    execute(
-        &client,
-        config,
-        &cwd,
-        display_name.as_deref(),
-        &mut std::io::stdout().lock(),
-        &mut std::io::stderr().lock(),
-    )
-    .await
-}
-
-/// [`run`], given its client, config, directory and streams, so every path is
-/// reachable from a test. The map lives in `config.dir()`.
-async fn execute(
-    client: &reqwest::Client,
-    config: Config,
-    cwd: &Path,
-    display_name: Option<&str>,
-    stdout: &mut dyn std::io::Write,
-    stderr: &mut dyn std::io::Write,
-) -> Result<(), ProjectError> {
-    let repo = super::canonical_origin(cwd)
-        .ok_or_else(|| ProjectError::NoOrigin(printable(&cwd.display().to_string())))?;
-    let mut arguments = json!({ "repo": repo });
-    if let Some(name) = display_name {
-        arguments["display_name"] = json!(name);
-    }
-    let dir = config.dir().to_path_buf();
-    // A MAP THAT WILL NOT LOAD IS REFUSED BEFORE THE CALL, so nothing is sent
-    // for an answer that could not be written.
-    super::map::load(&dir).map_err(ProjectError::Map)?;
-    let caller = ToolCaller::unscoped(client.clone(), config);
-    let answer = caller
-        .call_structured(TOOL, arguments)
-        .await
-        .map_err(|f| ProjectError::Gateway(worded(f)))?;
-    let path = usable_path(&answer)?;
-    let changed = super::map::insert(&dir, &repo, path).map_err(ProjectError::Map)?;
-
-    if let Some(id) = super::project_id_file(cwd).filter(|id| !id.is_empty()) {
-        writeln!(
-            stderr,
-            "note: a `.yadgar/project-id` above this directory names `{}`; it still wins \
-             over the map here",
-            printable(&id)
-        )?;
-    }
-    let file = dir.join(super::map::FILE);
-    let verb = if changed { "mapped" } else { "already mapped" };
-    writeln!(
-        stderr,
-        "{verb} `{}` to it in {}; a new session in any checkout of it uses it",
-        printable(&repo),
-        printable(&file.display().to_string())
-    )?;
-    writeln!(stdout, "{path}")?;
-    Ok(())
-}
-
-/// The project path in a success, refused unless it can be sent as a header
-/// and shown as it is: the map hands it to every later session.
-fn usable_path(answer: &Value) -> Result<&str, ProjectError> {
-    let path = answer.get("path").and_then(Value::as_str).unwrap_or("");
-    let sendable = reqwest::header::HeaderValue::from_str(path).is_ok();
-    if path.is_empty() || !sendable || printable(path) != path {
-        return Err(ProjectError::Gateway(format!(
-            "the gateway's answer to {TOOL} named no usable project path ({:?})",
-            printable(path)
-        )));
-    }
-    Ok(path)
-}
-
-/// A fault, in words. Every gateway-written text is escaped.
-fn worded(fault: CallFault) -> String {
-    match fault {
-        CallFault::Unreachable => "cannot reach the gateway".into(),
-        CallFault::Rejected(reqwest::StatusCode::UNAUTHORIZED, _) => {
-            "the gateway refused your saved credential; run `yaadgaar login` again".into()
+    let dir = crate::config::base_dir();
+    let out = &mut std::io::stdout().lock();
+    let err = &mut std::io::stderr().lock();
+    match command {
+        ProjectCommand::Create {
+            name,
+            join,
+            nested,
+            display_name,
+        } => {
+            let args = create::Args {
+                name,
+                join,
+                nested,
+                display_name,
+            };
+            let place = Place::here()?;
+            let plan = create::plan(&args, &place, &dir, &mut create::Terminal, err)?;
+            create::send(&Conn::load()?, &plan, &dir, out, err).await
         }
-        CallFault::Rejected(status, detail) => {
-            let detail = detail.map(|d| format!(": {}", printable(&d)));
-            format!(
-                "the gateway answered {status}{}",
-                detail.unwrap_or_default()
+        ProjectCommand::List => manage::list(&Conn::load()?, &dir, out, err).await,
+        ProjectCommand::Forget { path } => {
+            let cwd = std::env::current_dir().map_err(ProjectError::Cwd)?;
+            manage::forget(&dir, &cwd.join(path), out, err)
+        }
+        ProjectCommand::Rename { from, to } => {
+            manage::rename(&Conn::load()?, &dir, &from, &to, out, err).await
+        }
+        ProjectCommand::Archive { name } => {
+            manage::status(&Conn::load()?, &dir, manage::Verb::Archive, &name, out, err).await
+        }
+        ProjectCommand::Unarchive { name } => {
+            manage::status(
+                &Conn::load()?,
+                &dir,
+                manage::Verb::Unarchive,
+                &name,
+                out,
+                err,
             )
+            .await
         }
-        CallFault::Malformed => format!("the gateway's answer to {TOOL} was not read"),
-        CallFault::Protocol(message) => {
-            format!("the gateway refused {TOOL}: {}", printable(&message))
-        }
-        CallFault::Refused(text) => format!("{TOOL} failed: {}", printable(&text)),
     }
+}
+
+/// The map in *dir*, after printing each dropped version 1 entry on *err*.
+pub(super) fn load_map(
+    dir: &Path,
+    err: &mut dyn std::io::Write,
+) -> Result<super::map::Map, ProjectError> {
+    let map = super::map::load(dir).map_err(ProjectError::Map)?;
+    write!(err, "{}", super::map::dropped_notice(&map))?;
+    Ok(map)
+}
+
+/// Whether two project names are the same name: names are case-insensitive.
+pub(super) fn same_name(a: &str, b: &str) -> bool {
+    a.to_lowercase() == b.to_lowercase()
 }
 
 #[cfg(test)]
 #[path = "cli/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "cli/tests_manage.rs"]
+mod tests_manage;

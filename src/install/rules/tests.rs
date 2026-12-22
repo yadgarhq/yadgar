@@ -19,10 +19,10 @@ use super::*;
 /// Source: `yadgarhq/gateway` `src/tools.rs` `SERVED` at `2b970b7`, and the
 /// `tools/list` measured on a VM against chart v0.24.17 on 2026-10-17
 /// (ledger 1543), which returned exactly these five; gateway v0.16.41 added
-/// `create_project` (ADR-1767, yaadgaar #1062). When the gateway grows a
-/// tool, this list and `assets/rules.md` change together.
-const GATEWAY_TOOLS: [&str; 6] = [
-    "create_project",
+/// `create_project` and v0.17.0 removed it again (ADR-1784 R4: only the
+/// `yaadgaar project create` command creates a project). When the gateway
+/// grows a tool, this list and `assets/rules.md` change together.
+const GATEWAY_TOOLS: [&str; 5] = [
     "create_task",
     "read_task",
     "find_tasks",
@@ -330,24 +330,28 @@ fn the_rules_teach_edit_task_patch_mode() {
         "`PATCH_NEW_SHA256_MISMATCH`",
         "`transition_task` can also return `VERSION_MISMATCH`",
         "`unspecified` means the prior status is unknown",
-        "This section describes gateway version 0.16.41.",
+        "This section describes gateway version 0.17.0.",
     ] {
         assert!(body.contains(needle), "the rules never say: {needle}");
     }
-    for old in ["gateway version 0.12.27", "gateway version 0.15.2"] {
+    for old in [
+        "gateway version 0.12.27",
+        "gateway version 0.15.2",
+        "gateway version 0.16.41",
+    ] {
         assert!(!body.contains(old), "the rules still describe {old}");
     }
 }
 
 #[test]
 fn the_rules_teach_the_project_map_and_project_create() {
-    // ADR-1767: the resolution order the client really uses, and the one
-    // command that makes a private project, which no agent runs on its own.
+    // ADR-1784 R5/R6: the resolution order the client really uses, and the
+    // one command that makes a project, which no agent runs on its own.
     let body = folded();
     let order = [
         "the first `.yadgar/project-id` file found walking up",
+        "the repository's `origin` remote, as `<owner>/<repo>`",
         "the local map that `yaadgaar project create` writes",
-        "the repository's `origin` remote itself",
     ];
     let at: Vec<usize> = order
         .iter()
@@ -358,11 +362,16 @@ fn the_rules_teach_the_project_map_and_project_create() {
         .collect();
     assert!(at.windows(2).all(|w| w[0] < w[1]), "out of order: {at:?}");
     for needle in [
-        "`create_project`, which creates the caller's own private project",
+        "creates the caller's own project",
+        "`local/<folder name>`",
         "never created automatically",
     ] {
         assert!(body.contains(needle), "the rules never say: {needle}");
     }
+    assert!(
+        !body.contains("`create_project`"),
+        "the rules still name the removed `create_project` tool"
+    );
 }
 
 #[test]

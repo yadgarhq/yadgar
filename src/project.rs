@@ -4,29 +4,28 @@
 //! from the bearer token via `iam.ResolveCredential` and mints the `Scope`
 //! itself; it cannot resolve WHERE they are, because no credential can carry a
 //! working directory. So this half stays caller-supplied, and this module is
-//! how the caller supplies it.
+//! how the caller supplies it. The gateway turns the name into the caller's
+//! project id (ADR-1781).
 //!
-//! **THE RULE IS THE PYTHON CLIENT'S, TRANSCRIBED RATHER THAN INVENTED.** Both
-//! clients write into the same `project_id` namespace, so a Rust client that
-//! derived `yadgar` where the Python one derived `yadgarhq/yadgar` would file
-//! the same repository's memories under two keys and neither would find the
-//! other's. The source is `yadgar/core/hooks/_identity_mint.py::mint_project_id`
-//! and the pure readers it composes in `yadgar/core/identity.py`:
+//! **THE ORDER IS ADR-1784 R5/R6, and the first two steps are the Python
+//! client's, transcribed rather than invented.** Both clients write into the
+//! same namespace, so a repository must get the same name from both. The
+//! source is `yadgar/core/hooks/_identity_mint.py::mint_project_id` and the
+//! pure readers it composes in `yadgar/core/identity.py`:
 //!
 //! 1. `.yadgar/project-id`, walked UP from the working directory to the
-//!    filesystem root. Its trimmed contents win outright. It is the documented
-//!    override and the escape hatch for a tree with no usable remote.
+//!    filesystem root, hand-written and never written by a tool. Its trimmed
+//!    contents win outright. A file that exists and cannot be read names NO
+//!    project and the warning names the file (#1069 item 1): reading past it
+//!    would send a plausible wrong key.
 //! 2. Otherwise `git config remote.origin.url` at the repository root, with
 //!    `insteadOf` rewrites applied to a fixed point, the scheme and host
-//!    stripped, ONE trailing `.git` stripped, and the result lowercased.
-//!
-//! **ONE SOURCE SITS BETWEEN THE TWO, IN RUST ONLY:** the entry `yaadgaar
-//! project create` wrote into the project map for that canonical origin
-//! (ADR-1767) replaces the bare origin. This is a DELIBERATE divergence from
-//! the Python client, which sends `owner/repo` where this one sends the mapped
-//! `local/<uuid>/owner/repo`. It is opt-in: no map entry exists until a person
-//! runs the command, so a checkout nobody mapped derives exactly what Python
-//! derives. Do not "fix" it back to parity.
+//!    stripped, ONE trailing `.git` stripped, and the result lowercased. The
+//!    origin beats every map line, so a repository inside a mapped folder is
+//!    still named by its origin.
+//! 3. RUST ONLY: the longest folder in `project-map.json` that contains the
+//!    working directory ([`map`]). That is a plain folder, or a repository
+//!    with no origin (R6 (5)), after `yaadgaar project create` ran there.
 //!
 //! **THE HOST IS EXCLUDED AND NESTED NAMESPACES ARE NOT COLLAPSED** (§16.9):
 //! `group/sub/repo` stays one opaque path. Splitting on the last `/` would
@@ -36,7 +35,7 @@
 //! **A REPOSITORY NAMED `yadgar.io` KEEPS ITS `.io`.** Only a trailing `.git`
 //! is stripped, never a suffix mid-path.
 //!
-//! **NOTHING IS GUESSED WHEN NEITHER SOURCE RESOLVES.** ADR-0227 deleted every
+//! **NOTHING IS GUESSED WHEN NO SOURCE RESOLVES.** ADR-0227 deleted every
 //! fallback in the Python client — no `local/<basename>`, no `"global"` — for
 //! the reason it gives: "a fallback that cannot fail is worse than an error,
 //! because it manufactures a plausible-looking wrong answer". Here that means
@@ -49,61 +48,92 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The project key for *cwd*, or `None` when nothing resolves it.
-///
-/// THREE SOURCES, in this order (ADR-1767):
-///
-/// 1. `.yadgar/project-id`, walked up from *cwd* (unchanged);
-/// 2. the entry `yaadgaar project create` wrote into `project-map.json` in
-///    *config_dir*, keyed on the canonical origin, so every clone and worktree
-///    of one repository names the same private project;
-/// 3. the canonical origin itself (unchanged).
-///
-/// *config_dir* is HANDED IN, never read here, so a test points it at a
-/// scratch directory rather than at the real config.
-///
-/// **A MAP THAT CANNOT BE READ IS NO ANSWER AT ALL**, not a fall-through to the
-/// origin. The person wrote the map to stop the bare origin being sent; using
-/// it anyway would send a plausible wrong key (ADR-0227). (An unreadable
-/// marker file is NOT treated so: [`project_id_file`] answers `None` for it,
-/// and the derivation falls through to the map and the origin.)
-pub fn derive(cwd: &Path, config_dir: &Path) -> Option<String> {
-    let key = match source(cwd)? {
-        Source::File(id) => id,
-        Source::Origin(origin) => match map::lookup(config_dir, &origin) {
-            Ok(Some(mapped)) => mapped,
-            Ok(None) => origin,
-            Err(e) => {
-                tracing::warn!("{e}");
-                return None;
-            }
-        },
-    };
-    // WHETHER IT CAN BE SENT IS NOT DECIDED HERE. This module answers "what is
-    // this workspace called"; `Context::discover` decides what may go in a
-    // header, and it applies the same rule to the install id — which comes out
-    // of a file a person can hand-edit and can be just as unsendable.
-    (!key.is_empty()).then_some(key)
+/// What resolution found for a directory.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Resolution {
+    /// A name, from the marker file, the origin or the map.
+    Named(String),
+    /// A `.yadgar/project-id` exists and cannot be read: no project.
+    Unreadable(PathBuf),
+    /// The project map would decide, and it cannot be read: no project.
+    MapUnreadable(String),
+    /// A plain folder no map line covers: `yaadgaar project create` names it.
+    Unmapped,
 }
 
-/// The key the MEMORY ENGINE mints for *cwd*: [`derive`] WITHOUT the map
-/// step, so `.yadgar/project-id`, else the canonical origin.
+/// The project key for *cwd*, or `None` when nothing resolves it.
 ///
-/// The engine reads its registry record under this key (yaadgaar #403,
-/// `task_ledger_registry.record_path`), and it never sees the project map, so
-/// a record for a mapped repository must be filed here, not under the
-/// `local/...` path the gateway is sent ([`crate::registry`]).
-pub fn engine_key(cwd: &Path) -> Option<String> {
-    match source(cwd)? {
-        Source::File(key) | Source::Origin(key) => Some(key),
+/// *config_dir* holds the project map; it is HANDED IN, never read here, so a
+/// test points it at a scratch directory rather than at the real config.
+/// Every reason for `None` that a person can fix is logged, naming the file.
+pub fn derive(cwd: &Path, config_dir: &Path) -> Option<String> {
+    name_of(resolve(cwd, config_dir))
+}
+
+/// The name in *resolution*, logging each reason for none a person can fix.
+pub fn name_of(resolution: Resolution) -> Option<String> {
+    match resolution {
+        // WHETHER IT CAN BE SENT IS NOT DECIDED HERE. This module answers
+        // "what is this workspace called"; `Context::discover` decides what
+        // may go in a header, and it applies the same rule to the install id.
+        Resolution::Named(key) => (!key.is_empty()).then_some(key),
+        Resolution::Unreadable(path) => {
+            tracing::warn!(
+                "{} exists and cannot be read, so no project is named here; fix or \
+                 delete it",
+                path.display()
+            );
+            None
+        }
+        Resolution::MapUnreadable(why) => {
+            tracing::warn!("{why}");
+            None
+        }
+        Resolution::Unmapped => None,
     }
 }
 
-/// Where a key comes from, before the map is applied. ONE rule for [`derive`]
-/// and [`engine_key`], so the two cannot disagree on the order.
+/// The three sources in R6's order, and why none answered when none did.
+pub fn resolve(cwd: &Path, config_dir: &Path) -> Resolution {
+    match source(cwd) {
+        Some(Source::File(key) | Source::Origin(key)) => return Resolution::Named(key),
+        Some(Source::Unreadable(path)) => return Resolution::Unreadable(path),
+        None => {}
+    }
+    let map = match map::load(config_dir) {
+        Ok(map) => map,
+        Err(why) => return Resolution::MapUnreadable(why),
+    };
+    match map::longest(&map, &canonical(cwd)) {
+        Some((_, name)) => Resolution::Named(name.to_string()),
+        None => Resolution::Unmapped,
+    }
+}
+
+/// *path* with symlinks resolved, or as given when it cannot be.
+pub(crate) fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The key the MEMORY ENGINE mints for *cwd*: `.yadgar/project-id`, else the
+/// canonical origin — [`derive`] without the map.
+///
+/// The engine reads its registry record under this key (yaadgaar #403,
+/// `task_ledger_registry.record_path`), and it never sees the project map.
+/// An unreadable marker names nothing here too.
+pub fn engine_key(cwd: &Path) -> Option<String> {
+    match source(cwd)? {
+        Source::File(key) | Source::Origin(key) => Some(key),
+        Source::Unreadable(_) => None,
+    }
+}
+
+/// Where a key comes from, before the map. ONE rule for [`resolve`] and
+/// [`engine_key`], so the two cannot disagree on the order.
 enum Source {
     File(String),
     Origin(String),
+    Unreadable(PathBuf),
 }
 
 /// AN EMPTY FILE FALLS THROUGH TO THE REMOTE, exactly as `mint_project_id`
@@ -111,17 +141,15 @@ enum Source {
 /// `if override:` is falsy for `""`. The file says "nothing", not "nothing is
 /// derivable".
 fn source(cwd: &Path) -> Option<Source> {
-    match project_id_file(cwd).filter(|id| !id.is_empty()) {
-        Some(id) => Some(Source::File(id)),
-        None => canonical_origin(cwd).map(Source::Origin),
+    match marker(cwd) {
+        Marker::Found(id) if !id.is_empty() => Some(Source::File(id)),
+        Marker::Unreadable(path) => Some(Source::Unreadable(path)),
+        Marker::Found(_) | Marker::Absent => canonical_origin(cwd).map(Source::Origin),
     }
 }
 
 /// The canonical form of *cwd*'s `origin` remote — `<owner>/<repo>`, host
 /// dropped — or `None` when there is no origin or it reduces to nothing.
-///
-/// It is BOTH the fallback key and the key of the project map, so the two can
-/// never disagree about which repository a directory is in.
 pub fn canonical_origin(cwd: &Path) -> Option<String> {
     let remote = origin_remote(&repository_root(cwd))?;
     let key = canonical_from(&remote, &insteadof_rules());
@@ -134,6 +162,16 @@ fn canonical_from(remote: &str, rules: &BTreeMap<String, String>) -> String {
     normalise_remote(&apply_insteadof(rules, remote))
 }
 
+/// What the walk up for `.yadgar/project-id` found.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Marker {
+    Absent,
+    /// The trimmed contents, which may be empty.
+    Found(String),
+    /// The file exists and cannot be read as text.
+    Unreadable(PathBuf),
+}
+
 /// Walk UP from *start* looking for `.yadgar/project-id`.
 ///
 /// An ancestor's file overrides remote derivation, which is what makes a
@@ -143,26 +181,24 @@ fn canonical_from(remote: &str, rules: &BTreeMap<String, String>) -> String {
 /// caller then falls through to the git remote. That is what
 /// `_walk_project_id_file` does — it returns the first file's stripped contents
 /// unconditionally, and `mint_project_id`'s `if override:` is falsy for `""` —
-/// so an empty file means "I have nothing to say, use the remote".
+/// so an empty file means "I have nothing to say, use the remote". While this
+/// kept walking, a grandparent's file won instead, and Python and Rust named
+/// one repository two ways.
 ///
-/// While this kept walking, an empty file was TRANSPARENT and a grandparent's
-/// file won instead. Python would have used the git remote and this would have
-/// used the ancestor: two clients, two keys, one repository — the exact
-/// split-namespace failure the transcription exists to prevent, reachable by
-/// nothing more exotic than `touch .yadgar/project-id`.
-fn project_id_file(start: &Path) -> Option<String> {
-    let start = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
-    for dir in start.ancestors() {
+/// **A FILE THAT CANNOT BE READ ALSO ENDS THE WALK** (#1069 item 1), and names
+/// nothing: it is not the same as one that is not there, and reading past it
+/// would quietly use a different key than the one somebody wrote.
+pub(crate) fn marker(start: &Path) -> Marker {
+    for dir in canonical(start).ancestors() {
         let candidate = dir.join(".yadgar").join("project-id");
         if candidate.is_file() {
-            // `.ok()?` rather than `continue`: a file that exists and cannot be
-            // read is not the same as one that is not there, and reading past
-            // it would quietly use a different key than the one somebody wrote.
-            let body = std::fs::read_to_string(&candidate).ok()?;
-            return Some(body.trim().to_string());
+            return match std::fs::read_to_string(&candidate) {
+                Ok(body) => Marker::Found(body.trim().to_string()),
+                Err(_) => Marker::Unreadable(candidate),
+            };
         }
     }
-    None
+    Marker::Absent
 }
 
 /// Reduce a git remote URL to its `owner/repo` — or `group/sub/repo` — form.
@@ -398,6 +434,8 @@ fn git_with(args: &[&str], cwd: Option<&Path>, hardening: Hardening) -> Option<S
 
 pub mod cli;
 mod map;
+
+pub(crate) use cli::refused_folder;
 
 #[cfg(test)]
 pub(crate) mod tests;

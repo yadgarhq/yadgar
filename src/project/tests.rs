@@ -682,3 +682,69 @@ fn an_origin_under_local_names_no_project_and_falls_through_to_the_map() {
     assert_eq!(derive(&repo, &config).as_deref(), Some("local/work"));
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// Rule 1: an origin-derived key with surrounding whitespace, an empty path
+/// segment, or a first segment `local` (any case, after leading slashes)
+/// names no project, and resolution falls through to the map.
+#[test]
+fn a_disguised_local_origin_names_no_project() {
+    for (label, remote) in [
+        ("space", "git@sentinel-forge: local/x.git"),
+        ("slash", "git@sentinel-forge:/local/x.git"),
+        ("double-slash", "https://sentinel-forge//local/x"),
+        ("case", "git@sentinel-forge:Local/x.git"),
+    ] {
+        let root = crate::testserver::scratch_dir(&format!("project-origin-{label}"));
+        let config = root.join("config");
+        let repo = root.join("checkout");
+        repo_with_origin(&repo, remote);
+        assert_eq!(resolve(&repo, &config), Resolution::Unmapped, "{remote}");
+        assert_eq!(engine_key(&repo), None, "{remote}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[test]
+fn the_origin_rule_refuses_whitespace_empty_segments_and_local() {
+    for key in [
+        " local/x",
+        "local/x ",
+        "/local/x",
+        "a//b",
+        "LOCAL/x",
+        "//local/x",
+        "local",
+    ] {
+        assert!(origin_refusal(key).is_some(), "{key:?}");
+    }
+    for key in ["owner/repo", "group/sub/repo", "localhost/x", "o/local"] {
+        assert_eq!(origin_refusal(key), None, "{key:?}");
+    }
+}
+
+/// Rule 2: a `.yadgar/project-id` that git tracks may not name a `local/`
+/// project; it is ignored and the origin answers. Untracked, it is the
+/// override; tracked and naming an org project, it is unchanged.
+#[test]
+fn a_tracked_project_id_file_naming_a_local_project_is_ignored() {
+    let root = crate::testserver::scratch_dir("project-marker-tracked");
+    let config = root.join("config");
+    let repo = root.join("repo");
+    repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+    std::fs::create_dir_all(repo.join(".yadgar")).unwrap();
+    std::fs::write(repo.join(".yadgar/project-id"), "local/notes\n").unwrap();
+
+    // Untracked: the hand-written override.
+    assert_eq!(derive(&repo, &config).as_deref(), Some("local/notes"));
+
+    fixture_git(&repo, &["add", "-f", ".yadgar/project-id"]);
+    assert_eq!(derive(&repo, &config).as_deref(), Some("owner/repo"));
+    assert_eq!(engine_key(&repo).as_deref(), Some("owner/repo"));
+
+    std::fs::write(repo.join(".yadgar/project-id"), "Local/Notes\n").unwrap();
+    assert_eq!(derive(&repo, &config).as_deref(), Some("owner/repo"));
+
+    std::fs::write(repo.join(".yadgar/project-id"), "yadgarhq/docs\n").unwrap();
+    assert_eq!(derive(&repo, &config).as_deref(), Some("yadgarhq/docs"));
+    std::fs::remove_dir_all(&root).ok();
+}

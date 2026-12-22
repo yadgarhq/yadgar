@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use super::gateway::{self, Row};
 use super::{load_map, same_name, Conn, Place, ProjectError};
 use crate::printable::printable;
-use crate::project::{canonical, map, marker, origin_key, Marker};
+use crate::project::{canonical, map, named, Named};
 
 /// The flags of `create`.
 pub(in crate::project) struct Args {
@@ -87,14 +87,23 @@ pub(in crate::project) fn plan(
     err: &mut dyn std::io::Write,
 ) -> Result<Plan, ProjectError> {
     let map = load_map(dir, err)?;
-    let named = match marker(&place.cwd) {
-        Marker::Unreadable(path) => {
+    let named = match named(&place.cwd) {
+        Named::Unreadable(path) => {
             return Err(ProjectError::Refused(format!(
                 "{} exists and cannot be read, so it names no project; fix or delete it",
                 printable(&path.display().to_string())
             )))
         }
-        Marker::Found(id) if !id.is_empty() => {
+        // NEVER THE FOLDER NAME IN ITS PLACE: a third-party checkout must not
+        // join a local project by what its folder is called.
+        Named::RefusedOrigin { origin, why } => {
+            return Err(ProjectError::Refused(format!(
+                "this repository's `origin` remote reduces to `{}`, which names no \
+                 project: {why}. Its folder name is not used in its place",
+                printable(&origin)
+            )))
+        }
+        Named::File(id) => {
             let kind = if id.starts_with("local/") {
                 Kind::Local
             } else {
@@ -102,9 +111,8 @@ pub(in crate::project) fn plan(
             };
             Some((id, kind))
         }
-        Marker::Found(_) | Marker::Absent => {
-            origin_key(&place.cwd).map(|origin| (origin, Kind::Private))
-        }
+        Named::Origin(origin) => Some((origin, Kind::Private)),
+        Named::Nothing => None,
     };
     match named {
         Some((name, kind)) => repo(args, name, kind),

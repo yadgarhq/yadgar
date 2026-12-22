@@ -136,36 +136,80 @@ enum Source {
     Unreadable(PathBuf),
 }
 
-/// AN EMPTY FILE FALLS THROUGH TO THE REMOTE, exactly as `mint_project_id`
-/// does: it reads the first `.yadgar/project-id` it finds and its
-/// `if override:` is falsy for `""`. The file says "nothing", not "nothing is
-/// derivable".
+/// [`named`], as resolution reads it: a refused origin names nothing, and
+/// the warning names the origin and the reason.
 fn source(cwd: &Path) -> Option<Source> {
-    match marker(cwd) {
-        Marker::Found(id) if !id.is_empty() => Some(Source::File(id)),
-        Marker::Unreadable(path) => Some(Source::Unreadable(path)),
-        Marker::Found(_) | Marker::Absent => origin_key(cwd).map(Source::Origin),
+    match named(cwd) {
+        Named::File(id) => Some(Source::File(id)),
+        Named::Origin(key) => Some(Source::Origin(key)),
+        Named::Unreadable(path) => Some(Source::Unreadable(path)),
+        Named::RefusedOrigin { origin, why } => {
+            tracing::warn!(
+                "the `origin` remote of {} reduces to `{origin}`, which names no project: \
+                 {why}",
+                cwd.display()
+            );
+            None
+        }
+        Named::Nothing => None,
     }
 }
 
-/// [`canonical_origin`], unless it starts `local/`.
-///
-/// **AN ORIGIN UNDER `local/` NAMES NO PROJECT.** `local/<x>` is the caller's
-/// own local project, so a cloned repository whose origin owner is `local`
-/// (`git@host:local/notes.git`), which someone else controls, would route the
-/// session's reads and writes into it. Resolution falls through as if there
-/// were no origin, and the warning names the origin.
-pub(crate) fn origin_key(cwd: &Path) -> Option<String> {
-    let key = canonical_origin(cwd)?;
-    if key.starts_with("local/") {
-        tracing::warn!(
-            "the `origin` remote of {} reduces to `{key}`, which would name your own \
-             local project; it names no project here",
-            cwd.display()
-        );
-        return None;
+/// What the marker file and the origin name, before the map: THE ONE RULE
+/// that [`resolve`], [`engine_key`] and `project create` share.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Named {
+    /// A non-empty `.yadgar/project-id`.
+    File(String),
+    /// The canonical origin, which [`origin_refusal`] admitted.
+    Origin(String),
+    /// A `.yadgar/project-id` that exists and cannot be read.
+    Unreadable(PathBuf),
+    /// An origin [`origin_refusal`] refused: it names no project.
+    RefusedOrigin { origin: String, why: &'static str },
+    /// Neither: a plain folder, or a repository with no origin.
+    Nothing,
+}
+
+/// AN EMPTY FILE FALLS THROUGH TO THE REMOTE, exactly as `mint_project_id`
+/// does: it reads the first `.yadgar/project-id` it finds and its
+/// `if override:` is falsy for `""`. The file says "nothing", not "nothing is
+/// derivable". So does a tracked file naming a `local/` project ([`marker`]).
+pub(crate) fn named(cwd: &Path) -> Named {
+    match marker(cwd) {
+        Marker::Found(id) if !id.is_empty() => return Named::File(id),
+        Marker::Unreadable(path) => return Named::Unreadable(path),
+        Marker::Found(_) | Marker::Absent | Marker::Ignored(_) => {}
     }
-    Some(key)
+    match canonical_origin(cwd) {
+        None => Named::Nothing,
+        Some(key) => match origin_refusal(&key) {
+            Some(why) => Named::RefusedOrigin { origin: key, why },
+            None => Named::Origin(key),
+        },
+    }
+}
+
+/// Why an origin-derived *key* names no project, or `None` when it may.
+///
+/// **SECURITY.** `local/<x>` is the caller's own local project, so a cloned
+/// repository whose origin someone else controls must never reduce to one:
+/// that would route the session's reads and writes into the caller's own
+/// project. The check runs on the key as derived, before anything trims it,
+/// so `git@host: local/x`, `git@host:/local/x`, `https://host//local/x` and
+/// `Local/x` are all refused.
+pub(crate) fn origin_refusal(key: &str) -> Option<&'static str> {
+    if key.trim() != key {
+        return Some("it has leading or trailing whitespace");
+    }
+    if key.split('/').any(str::is_empty) {
+        return Some("it has an empty path segment");
+    }
+    let first = key.trim_start_matches('/').split('/').next().unwrap_or("");
+    if first.eq_ignore_ascii_case("local") {
+        return Some("its first segment is `local`, which names your own local projects");
+    }
+    None
 }
 
 /// The canonical form of *cwd*'s `origin` remote — `<owner>/<repo>`, host
@@ -182,6 +226,22 @@ fn canonical_from(remote: &str, rules: &BTreeMap<String, String>) -> String {
     normalise_remote(&apply_insteadof(rules, remote))
 }
 
+/// Whether *id* names a `local/` project and `<dir>/.yadgar/project-id` is
+/// tracked by git there. A tracked marker came with the clone, so somebody
+/// else wrote it; only an untracked, hand-written one may name a local
+/// project. A tracked marker naming an org project is unchanged: org
+/// repositories commit them on purpose.
+fn tracked_local(dir: &Path, id: &str) -> bool {
+    let first = id.trim_start_matches('/').split('/').next().unwrap_or("");
+    first.eq_ignore_ascii_case("local")
+        && git_with(
+            &["ls-files", "--error-unmatch", ".yadgar/project-id"],
+            Some(dir),
+            Hardening::On,
+        )
+        .is_some()
+}
+
 /// What the walk up for `.yadgar/project-id` found.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Marker {
@@ -190,6 +250,9 @@ pub(crate) enum Marker {
     Found(String),
     /// The file exists and cannot be read as text.
     Unreadable(PathBuf),
+    /// Tracked by git and naming a `local/` project: ignored, and the walk
+    /// ends as for an empty file.
+    Ignored(PathBuf),
 }
 
 /// Walk UP from *start* looking for `.yadgar/project-id`.
@@ -213,161 +276,22 @@ pub(crate) fn marker(start: &Path) -> Marker {
         let candidate = dir.join(".yadgar").join("project-id");
         if candidate.is_file() {
             return match std::fs::read_to_string(&candidate) {
+                Ok(body) if tracked_local(dir, body.trim()) => {
+                    tracing::warn!(
+                        "{} is tracked by git and names the local project `{}`; a \
+                         committed file may not name your own local project, so it is \
+                         ignored",
+                        candidate.display(),
+                        body.trim()
+                    );
+                    Marker::Ignored(candidate)
+                }
                 Ok(body) => Marker::Found(body.trim().to_string()),
                 Err(_) => Marker::Unreadable(candidate),
             };
         }
     }
     Marker::Absent
-}
-
-/// Reduce a git remote URL to its `owner/repo` — or `group/sub/repo` — form.
-///
-/// Three shapes, and the middle one is the one a hand-written parser gets
-/// wrong. `git@host:path` and a bare `alias:path` both strip up to the first
-/// colon, but ONLY when nothing before that colon is a `/`: a real remote URL
-/// never has a slash before the host colon, while a path such as
-/// `m-agahi/yadgar.io` does — and mistaking it for an SSH remote would eat the
-/// owner.
-fn normalise_remote(url: &str) -> String {
-    let mut s = url.trim().to_string();
-
-    if let Some(rest) = after_scheme(&s) {
-        // `scheme://host/path` — drop the host as well as the scheme.
-        //
-        // A URL WITH NO PATH KEEPS THE HOST, which looks wrong and is what
-        // Python does: `host_end = stripped.find("/")` followed by `if host_end
-        // >= 0` leaves `stripped` as the host when there is no slash. Producing
-        // `""` here instead meant the header was OMITTED where Python sent a
-        // key — a disagreement on a degenerate remote, but a disagreement, and
-        // the whole value of transcribing this is that there are none.
-        s = match rest.find('/') {
-            Some(slash) => rest[slash + 1..].to_string(),
-            None => rest.to_string(),
-        };
-    } else if let Some(rest) = after_ssh_host(&s) {
-        s = rest.to_string();
-    }
-
-    // EVERY TRAILING SLASH IS STRIPPED, ALL OF THEM — not one, unlike the
-    // `.git` strip below. An empty final path segment carries no content: no
-    // repository is legitimately named `""`, so `docs`, `docs/` and `docs//`
-    // all name the same repository and all three must canonicalise to the
-    // same id (ledger 881). `.git` gets the opposite treatment because it CAN
-    // be content — a repository literally named `docs.git` exists — so only
-    // ONE strip there is safe; a trailing slash has no such case to protect.
-    // Stripped here, BEFORE the `.git` check, so a slash outside the suffix
-    // (`docs.git/`) does not block `strip_suffix(".git")` from matching.
-    s = s.trim_end_matches('/').to_string();
-
-    // A TRAILING `.git` ONLY, never mid-path.
-    if let Some(stripped) = s.strip_suffix(".git") {
-        s = stripped.to_string();
-    }
-
-    // Stripped AGAIN, AFTER the `.git` check: a slash INSIDE the suffix
-    // (`docs/.git`) is invisible to `strip_suffix(".git")` above — it strips
-    // the literal `.git`, exposing a slash the first pass never saw — so one
-    // trim pass alone would leave `docs/` behind. Reachable, not hypothetical:
-    // pre-fix, `normalise_remote("…/docs/.git")` already produced
-    // `"…/docs/"` through this exact path (see `CANONICAL_FORM_MATRIX` in
-    // `project::tests`).
-    s = s.trim_end_matches('/').to_string();
-
-    s.to_lowercase()
-}
-
-/// `scheme://` where scheme is `[A-Za-z][A-Za-z0-9+.-]*`, and what follows it.
-fn after_scheme(s: &str) -> Option<&str> {
-    let (scheme, rest) = s.split_once("://")?;
-    let mut chars = scheme.chars();
-    let first = chars.next()?;
-    (first.is_ascii_alphabetic()
-        && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '.' | '-')))
-    .then_some(rest)
-}
-
-/// `[user@]host:` — scp-style, and the bare-alias form an `insteadOf` produces.
-///
-/// A bare SSH alias matters here rather than being an edge case: this machine's
-/// git rewrites codeberg remotes to `codeberg-agent:owner/repo`, which has no
-/// `user@` at all, and reading that as a path would key every such repository
-/// under `codeberg-agent:owner/repo`.
-fn after_ssh_host(s: &str) -> Option<&str> {
-    let colon = s.find(':')?;
-    let prefix = &s[..colon];
-    // A real remote URL never has a `/` before the host colon.
-    if prefix.is_empty() || prefix.contains('/') {
-        return None;
-    }
-    // At most one `@`, and neither half may be empty.
-    match prefix.split_once('@') {
-        Some((user, host)) if user.is_empty() || host.is_empty() || host.contains('@') => None,
-        _ => Some(&s[colon + 1..]),
-    }
-}
-
-/// Apply `insteadOf` rewrites to *url* until a fixed point.
-///
-/// BOUNDED at sixteen passes. A table mapping `alpha` to `beta` and `beta` back
-/// to `alpha` is legal git configuration and must not spin forever — a client
-/// that hangs on startup is worse than one that reports the wrong key.
-///
-/// **WHEN TWO RULES BOTH PREFIX-MATCH, NEITHER CLIENT IMPLEMENTS GIT'S OWN
-/// RULE, AND THEY DISAGREE WITH EACH OTHER.** git picks the LONGEST matching
-/// source; Python iterates a `dict` in insertion order, and this iterates a
-/// `BTreeMap` in sorted order, so with an overlapping table the two can rewrite
-/// to different targets and derive different keys. Left as it is deliberately:
-/// matching Python here means matching a bug, and matching git means
-/// diverging from Python — the one thing the transcription exists to avoid — so
-/// the honest move is to write it down rather than pick silently. Overlapping
-/// `insteadOf` sources are rare and a single rule is unaffected. If it ever
-/// bites, BOTH clients want git's longest-match rule, in one change.
-fn apply_insteadof(rules: &BTreeMap<String, String>, url: &str) -> String {
-    let mut current = url.to_string();
-    for _ in 0..16 {
-        let mut changed = false;
-        for (target, source) in rules {
-            if current.starts_with(source.as_str()) && &current != target {
-                current = format!("{target}{}", &current[source.len()..]);
-                changed = true;
-                break;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    current
-}
-
-/// `url.<REWRITE>.insteadOf <SOURCE>` as git reports it.
-fn insteadof_rules() -> BTreeMap<String, String> {
-    let raw = git(&["config", "--get-regexp", r"^url\..*\.insteadof$"], None);
-    insteadof_rules_from(raw.as_deref().unwrap_or_default())
-}
-
-/// Pure, so the table can be driven without a real gitconfig.
-fn insteadof_rules_from(raw: &str) -> BTreeMap<String, String> {
-    let mut rules = BTreeMap::new();
-    for line in raw.lines() {
-        let Some((key, value)) = line.split_once(' ') else {
-            continue;
-        };
-        let key = key.to_lowercase();
-        let Some(target) = key
-            .strip_prefix("url.")
-            .and_then(|k| k.strip_suffix(".insteadof"))
-        else {
-            continue;
-        };
-        if !target.is_empty() {
-            // The KEY is lowercased by git itself; the VALUE is not, and must
-            // not be — it is matched against a URL as a prefix.
-            rules.insert(target.to_string(), value.to_string());
-        }
-    }
-    rules
 }
 
 /// The repository root for *cwd*, or *cwd* itself when there is none.
@@ -454,6 +378,11 @@ fn git_with(args: &[&str], cwd: Option<&Path>, hardening: Hardening) -> Option<S
 
 pub mod cli;
 mod map;
+mod remote;
+
+#[cfg(test)]
+use remote::insteadof_rules_from;
+use remote::{apply_insteadof, insteadof_rules, normalise_remote};
 
 pub(crate) use cli::refused_folder;
 

@@ -450,7 +450,7 @@ async fn a_name_that_existed_and_is_mapped_nowhere_here_is_joined() {
         .await;
 
     result.unwrap();
-    assert!(err.contains("joined"), "{err}");
+    assert!(err.starts_with("joined: "), "{err}");
     assert_eq!(out, "local/notes\n");
     assert_eq!(
         f.map_json()["folders"][notes.display().to_string()],
@@ -636,16 +636,49 @@ fn a_plan_is_decided_without_the_gateway() {
     );
 }
 
-/// SECURITY: a name from an origin is never sent as `kind: "local"`. An
-/// origin under `local/` names nothing, so the checkout is a plain folder
-/// and its own folder name is created.
+/// SECURITY (rule 3): a repository whose origin is refused is refused by
+/// create, naming the origin and the reason. It never falls through to the
+/// folder name, so a third-party checkout cannot join a local project.
 #[tokio::test]
-async fn an_origin_under_local_is_never_sent_as_a_local_create() {
-    let f = Fixture::new("cli-create-origin-local");
-    let repo = f.root.join("checkout");
-    crate::project::tests::repo_with_origin(&repo, "git@sentinel-forge:local/notes.git");
+async fn a_repository_with_a_refused_origin_is_refused_and_posts_nothing() {
+    for (label, remote) in [
+        ("local", "git@sentinel-forge:local/notes.git"),
+        ("slash", "git@sentinel-forge:/local/notes.git"),
+        ("space", "git@sentinel-forge: local/notes.git"),
+    ] {
+        let f = Fixture::new(&format!("cli-create-origin-{label}"));
+        let repo = f.root.join("notes");
+        crate::project::tests::repo_with_origin(&repo, remote);
+
+        let message = refused(f.run(&repo, &args(), &mut Scripted::none(), None).await.0);
+
+        assert!(message.contains("origin"), "{message}");
+        assert!(message.contains("notes"), "{message}");
+        assert!(!message.contains("legal"), "{message}");
+        assert_eq!(f.map_text(), None, "{label}");
+    }
+}
+
+/// A tracked marker naming a local project is ignored by create too: the
+/// origin names the project.
+#[tokio::test]
+async fn create_ignores_a_tracked_project_id_file_naming_a_local_project() {
+    let f = Fixture::new("cli-create-marker-tracked");
+    let repo = f.root.join("repo");
+    crate::project::tests::repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+    std::fs::create_dir_all(repo.join(".yadgar")).unwrap();
+    std::fs::write(repo.join(".yadgar/project-id"), "local/notes\n").unwrap();
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["add", "-f", ".yadgar/project-id"])
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    assert!(out.status.success());
     let (addr, served) =
-        crate::testserver::answer_once("200 OK", row("local/checkout", "local", "active", false))
+        crate::testserver::answer_once("200 OK", row("owner/repo", "private", "active", false))
             .await;
 
     f.run(&repo, &args(), &mut Scripted::none(), Some(addr))
@@ -653,10 +686,9 @@ async fn an_origin_under_local_is_never_sent_as_a_local_create() {
         .0
         .unwrap();
 
-    let body = body_of(&served.await.unwrap());
     assert_eq!(
-        body,
-        serde_json::json!({"kind": "local", "name": "local/checkout"})
+        body_of(&served.await.unwrap()),
+        serde_json::json!({"kind": "private", "name": "owner/repo"})
     );
 }
 

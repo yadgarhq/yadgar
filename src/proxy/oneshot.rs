@@ -34,7 +34,7 @@ impl ToolCaller {
     }
 
     /// A caller that sends NO project header, for a tool the gateway serves
-    /// unscoped (`create_project`, ADR-1767). The install id is still sent.
+    /// unscoped (`list_projects`). The install id is still sent.
     /// Nothing is derived from any directory, so nothing can be guessed.
     pub(crate) fn unscoped(client: reqwest::Client, config: Config) -> Self {
         let context = Context::unscoped(&config);

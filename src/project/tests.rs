@@ -181,7 +181,7 @@ fn an_empty_project_id_file_falls_through_to_the_remote_rather_than_being_skippe
     std::fs::write(inner.join(".yadgar").join("project-id"), "   \n").unwrap();
 
     // The walk stopped at the nearest file, which says nothing.
-    assert_eq!(project_id_file(&inner).as_deref(), Some(""));
+    assert_eq!(marker(&inner), Marker::Found(String::new()));
     // So the ancestor is never consulted, and with no git remote under the
     // temp directory the answer is nothing at all.
     assert_eq!(derive(&inner, &root.join("no-config")), None);
@@ -490,71 +490,138 @@ pub(crate) fn repo_with_origin(dir: &Path, remote: &str) {
     fixture_git(dir, &["commit", "-q", "--allow-empty", "-m", "fixture"]);
 }
 
+/// Map *folder* to *name* in *config*, as `project create` does.
+fn map_folder(config: &Path, folder: &Path, name: &str) {
+    let folder = canonical(folder).display().to_string();
+    map::update(config, |folders| {
+        folders.insert(folder, name.to_string());
+    })
+    .unwrap();
+}
+
 #[test]
-fn the_project_id_file_beats_the_map_and_the_map_beats_the_origin() {
-    let root = crate::testserver::scratch_dir("project-map-order");
+fn the_origin_beats_a_mapped_folder_that_contains_the_repository() {
+    // R6: `git@github.com:Torvalds/Linux.git` is `torvalds/linux`, even when
+    // a map line covers the folder the checkout sits in.
+    let root = crate::testserver::scratch_dir("project-origin-beats-map");
+    let config = root.join("config");
+    let repo = root.join("work").join("linux");
+    repo_with_origin(&repo, "git@sentinel-forge:Torvalds/Linux.git");
+    map_folder(&config, &root.join("work"), "local/work");
+
+    assert_eq!(derive(&repo, &config).as_deref(), Some("torvalds/linux"));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn the_project_id_file_beats_the_origin() {
+    let root = crate::testserver::scratch_dir("project-marker-order");
     let repo = root.join("repo");
     let config = root.join("config");
     repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
-
-    // 3. Nothing mapped: the bare canonical origin.
-    assert_eq!(canonical_origin(&repo).as_deref(), Some("owner/repo"));
     assert_eq!(derive(&repo, &config).as_deref(), Some("owner/repo"));
 
-    // 2. Mapped: the map's project, not the origin.
-    map::insert(&config, "owner/repo", "local/sentinel-uuid/owner/repo").unwrap();
-    assert_eq!(
-        derive(&repo, &config).as_deref(),
-        Some("local/sentinel-uuid/owner/repo")
-    );
-
-    // 1. A marker file wins over both.
     std::fs::create_dir_all(repo.join(".yadgar")).unwrap();
     std::fs::write(repo.join(".yadgar/project-id"), "sentinel/marker\n").unwrap();
     assert_eq!(derive(&repo, &config).as_deref(), Some("sentinel/marker"));
-
     std::fs::remove_dir_all(&root).ok();
 }
 
 #[test]
-fn every_clone_and_worktree_of_one_origin_resolves_to_the_same_mapped_project() {
-    let root = crate::testserver::scratch_dir("project-map-worktrees");
-    let config = root.join("config");
-    let first = root.join("first");
-    let second = root.join("second");
-    let worktree = root.join("worktree");
-    repo_with_origin(&first, "git@sentinel-forge:Owner/Repo.git");
-    // A second clone, of the same repository by another URL shape.
-    repo_with_origin(&second, "https://sentinel-forge/owner/repo/");
-    fixture_git(
-        &first,
-        &["worktree", "add", "-q", worktree.to_str().unwrap()],
-    );
-    map::insert(&config, "owner/repo", "local/sentinel-uuid/owner/repo").unwrap();
-
-    for dir in [&first, &second, &worktree, &first.join(".git").join("..")] {
-        assert_eq!(
-            derive(dir, &config).as_deref(),
-            Some("local/sentinel-uuid/owner/repo"),
-            "{}",
-            dir.display()
-        );
-    }
-    std::fs::remove_dir_all(&root).ok();
-}
-
-#[test]
-fn a_map_that_cannot_be_read_names_nothing_rather_than_the_bare_origin() {
-    // The person wrote the map to stop the bare origin being sent; falling
-    // back to it would send a plausible wrong key (ADR-0227).
-    let root = crate::testserver::scratch_dir("project-map-unreadable");
+fn an_unreadable_project_id_file_names_nothing_rather_than_falling_through() {
+    // #1069 item 1. Bytes that are not UTF-8, not a mode: a test run as root
+    // reads a mode-000 file, and would pass without the fix.
+    let root = crate::testserver::scratch_dir("project-marker-unreadable");
     let repo = root.join("repo");
     let config = root.join("config");
+    repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+    map_folder(&config, &root, "local/root");
+    std::fs::create_dir_all(repo.join(".yadgar")).unwrap();
+    std::fs::write(repo.join(".yadgar/project-id"), [0xff, 0xfe, b'x']).unwrap();
+
+    let file = canonical(&repo).join(".yadgar").join("project-id");
+    assert_eq!(resolve(&repo, &config), Resolution::Unreadable(file));
+    assert_eq!(derive(&repo, &config), None);
+    assert_eq!(engine_key(&repo), None);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_plain_folder_resolves_to_the_longest_mapped_folder_that_contains_it() {
+    let root = crate::testserver::scratch_dir("project-map-longest");
+    let config = root.join("config");
+    let work = root.join("aws-work");
+    let sub = work.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    map_folder(&config, &work, "local/aws-work");
+    assert_eq!(derive(&sub, &config).as_deref(), Some("local/aws-work"));
+
+    map_folder(&config, &sub, "local/sub");
+    assert_eq!(derive(&sub, &config).as_deref(), Some("local/sub"));
+    assert_eq!(derive(&work, &config).as_deref(), Some("local/aws-work"));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_repository_with_no_origin_inside_a_mapped_folder_uses_the_folder_name() {
+    // R6 (5): a git repository with no origin is a plain folder.
+    let root = crate::testserver::scratch_dir("project-map-no-origin");
+    let config = root.join("config");
+    let work = root.join("notes");
+    let repo = work.join("drafts");
+    std::fs::create_dir_all(&repo).unwrap();
+    fixture_git(&repo, &["init", "-q"]);
+    map_folder(&config, &work, "local/notes");
+
+    assert_eq!(canonical_origin(&repo), None);
+    assert_eq!(derive(&repo, &config).as_deref(), Some("local/notes"));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn an_unmapped_plain_folder_says_so_and_names_nothing() {
+    let root = crate::testserver::scratch_dir("project-unmapped");
+    let config = root.join("config");
+    assert_eq!(resolve(&root, &config), Resolution::Unmapped);
+    assert_eq!(derive(&root, &config), None);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_version_1_map_entry_is_never_used() {
+    let root = crate::testserver::scratch_dir("project-map-v1-unused");
+    let repo = root.join("repo");
+    let config = root.join("config");
+    repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+    std::fs::create_dir_all(&config).unwrap();
+    std::fs::write(
+        config.join(map::FILE),
+        r#"{"version": 1, "projects": {"owner/repo": "local/u/owner/repo"}}"#,
+    )
+    .unwrap();
+    assert_eq!(derive(&repo, &config).as_deref(), Some("owner/repo"));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_map_that_cannot_be_read_no_longer_blocks_a_repository() {
+    // The map is only read for a plain folder now; a repository's origin
+    // answers before it.
+    let root = crate::testserver::scratch_dir("project-map-unreadable");
+    let repo = root.join("repo");
+    let plain = root.join("plain");
+    let config = root.join("config");
     repo_with_origin(&repo, "git@sentinel-forge:owner/repo.git");
+    std::fs::create_dir_all(&plain).unwrap();
     std::fs::create_dir_all(&config).unwrap();
     std::fs::write(config.join(map::FILE), "not json").unwrap();
 
-    assert_eq!(derive(&repo, &config), None);
+    assert_eq!(derive(&repo, &config).as_deref(), Some("owner/repo"));
+    assert!(matches!(
+        resolve(&plain, &config),
+        Resolution::MapUnreadable(_)
+    ));
+    assert_eq!(derive(&plain, &config), None);
     assert_eq!(
         std::fs::read_to_string(config.join(map::FILE)).unwrap(),
         "not json"
@@ -569,21 +636,13 @@ fn a_directory_with_no_origin_has_no_canonical_origin() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// THE ENGINE'S KEY SKIPS THE MAP (ADR-1767). The memory engine mints
-/// `.yadgar/project-id`, else the origin, and reads its registry record under
-/// that key, so a record filed under the mapped path is one it never finds.
+/// THE ENGINE'S KEY IS THE MARKER, ELSE THE ORIGIN, and never a map line.
 #[test]
-fn the_engine_key_is_the_derivation_without_the_map() {
+fn the_engine_key_is_the_marker_else_the_origin() {
     let root = crate::testserver::scratch_dir("project-engine-key");
     let repo = root.join("repo");
     let config = root.join("config");
     repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
-    map::insert(&config, "owner/repo", "local/sentinel-uuid/owner/repo").unwrap();
-
-    assert_eq!(
-        derive(&repo, &config).as_deref(),
-        Some("local/sentinel-uuid/owner/repo")
-    );
     assert_eq!(engine_key(&repo).as_deref(), Some("owner/repo"));
 
     // An empty marker falls through, as in `derive`.
@@ -597,6 +656,314 @@ fn the_engine_key_is_the_derivation_without_the_map() {
 
     let bare = root.join("bare");
     std::fs::create_dir_all(&bare).unwrap();
+    map_folder(&config, &bare, "local/bare");
+    assert_eq!(derive(&bare, &config).as_deref(), Some("local/bare"));
     assert_eq!(engine_key(&bare), None);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// SECURITY: an origin whose owner is `local` would name the caller's own
+/// `local/<x>` project, so a cloned repository someone else controls could
+/// route the session into it. Such an origin names no project; resolution
+/// falls through to the map as if there were no origin.
+#[test]
+fn an_origin_under_local_names_no_project_and_falls_through_to_the_map() {
+    let root = crate::testserver::scratch_dir("project-origin-local");
+    let config = root.join("config");
+    let work = root.join("work");
+    let repo = work.join("checkout");
+    repo_with_origin(&repo, "git@sentinel-forge:Local/Notes.git");
+
+    assert_eq!(resolve(&repo, &config), Resolution::Unmapped);
+    assert_eq!(derive(&repo, &config), None);
+    assert_eq!(engine_key(&repo), None);
+
+    map_folder(&config, &work, "local/work");
+    assert_eq!(derive(&repo, &config).as_deref(), Some("local/work"));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Rule 1: an origin-derived key with surrounding whitespace, an empty path
+/// segment, or a first segment `local` (any case, after leading slashes)
+/// names no project, and resolution falls through to the map.
+#[test]
+fn a_disguised_local_origin_names_no_project() {
+    for (label, remote) in [
+        ("space", "git@sentinel-forge: local/x.git"),
+        ("slash", "git@sentinel-forge:/local/x.git"),
+        ("double-slash", "https://sentinel-forge//local/x"),
+        ("case", "git@sentinel-forge:Local/x.git"),
+    ] {
+        let root = crate::testserver::scratch_dir(&format!("project-origin-{label}"));
+        let config = root.join("config");
+        let repo = root.join("checkout");
+        repo_with_origin(&repo, remote);
+        assert_eq!(resolve(&repo, &config), Resolution::Unmapped, "{remote}");
+        assert_eq!(engine_key(&repo), None, "{remote}");
+        std::fs::remove_dir_all(&root).ok();
+    }
+}
+
+#[test]
+fn the_origin_rule_refuses_whitespace_empty_segments_and_local() {
+    for key in [
+        " local/x",
+        "local/x ",
+        "/local/x",
+        "a//b",
+        "LOCAL/x",
+        "//local/x",
+        "local",
+    ] {
+        assert!(origin_refusal(key).is_some(), "{key:?}");
+    }
+    for key in ["owner/repo", "group/sub/repo", "localhost/x", "o/local"] {
+        assert_eq!(origin_refusal(key), None, "{key:?}");
+    }
+}
+
+/// Rule 2: a `.yadgar/project-id` naming a `local/` project is honoured
+/// only outside a git work tree, found by filesystem metadata alone.
+#[test]
+fn a_local_marker_inside_a_git_work_tree_is_ignored() {
+    let root = crate::testserver::scratch_dir("project-marker-local-git");
+    let config = root.join("config");
+    let repo = root.join("repo");
+    repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+    let sub = repo.join("sub");
+    std::fs::create_dir_all(sub.join(".yadgar")).unwrap();
+    for value in ["local/notes\n", "Local/Notes\n", " /local/x\n"] {
+        std::fs::write(sub.join(".yadgar/project-id"), value).unwrap();
+        assert_eq!(
+            derive(&sub, &config).as_deref(),
+            Some("owner/repo"),
+            "{value:?}"
+        );
+        assert_eq!(engine_key(&sub).as_deref(), Some("owner/repo"), "{value:?}");
+    }
+    // A non-local marker in a repository is unchanged.
+    std::fs::write(sub.join(".yadgar/project-id"), "yadgarhq/docs\n").unwrap();
+    assert_eq!(derive(&sub, &config).as_deref(), Some("yadgarhq/docs"));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_local_marker_in_a_plain_folder_is_honoured() {
+    let root = crate::testserver::scratch_dir("project-marker-local-plain");
+    let config = root.join("config");
+    let folder = root.join("notes");
+    std::fs::create_dir_all(folder.join(".yadgar")).unwrap();
+    std::fs::write(folder.join(".yadgar/project-id"), "local/notes\n").unwrap();
+    assert_eq!(derive(&folder, &config).as_deref(), Some("local/notes"));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlinked_local_marker_is_ignored() {
+    let root = crate::testserver::scratch_dir("project-marker-local-symlink");
+    let config = root.join("config");
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir_all(elsewhere.join(".yadgar")).unwrap();
+    std::fs::write(elsewhere.join(".yadgar/project-id"), "local/notes\n").unwrap();
+
+    // The directory `.yadgar` is a link.
+    let a = root.join("a");
+    std::fs::create_dir_all(&a).unwrap();
+    std::os::unix::fs::symlink(elsewhere.join(".yadgar"), a.join(".yadgar")).unwrap();
+    assert_eq!(derive(&a, &config), None);
+
+    // The file `project-id` is a link.
+    let b = root.join("b");
+    std::fs::create_dir_all(b.join(".yadgar")).unwrap();
+    std::os::unix::fs::symlink(
+        elsewhere.join(".yadgar/project-id"),
+        b.join(".yadgar/project-id"),
+    )
+    .unwrap();
+    assert_eq!(derive(&b, &config), None);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Every git invocation turns off `core.fsmonitor` and hooks, hardened or
+/// not: the argv `git_with` builds carries both `-c` flags.
+#[test]
+fn every_git_command_turns_off_fsmonitor_and_hooks() {
+    for hardening in [Hardening::On, Hardening::Off] {
+        let command = git_command(&["config", "remote.origin.url"], None, hardening);
+        let argv: Vec<String> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect();
+        for flag in ["core.fsmonitor=false", "core.hooksPath=/dev/null"] {
+            let at = argv.iter().position(|a| a == flag);
+            assert!(
+                at.is_some_and(|i| i > 0 && argv[i - 1] == "-c"),
+                "{flag} missing: {argv:?}"
+            );
+        }
+    }
+}
+
+/// Review fix 1: a marker the walk cannot inspect stops the walk and names
+/// no project, rather than being passed over for an ancestor's or the origin.
+#[cfg(unix)]
+#[test]
+fn a_marker_directory_that_cannot_be_entered_stops_the_walk() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = crate::testserver::scratch_dir("project-marker-eacces");
+    let config = root.join("config");
+    let repo = root.join("repo");
+    repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+    std::fs::create_dir_all(repo.join(".yadgar")).unwrap();
+    std::fs::write(repo.join(".yadgar/project-id"), "owner/other\n").unwrap();
+    std::fs::set_permissions(repo.join(".yadgar"), std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let found = resolve(&repo, &config);
+
+    std::fs::set_permissions(repo.join(".yadgar"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let file = canonical(&repo).join(".yadgar").join("project-id");
+    assert_eq!(found, Resolution::Unreadable(file));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_marker_file_that_cannot_be_read_stops_the_walk() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = crate::testserver::scratch_dir("project-marker-mode-000");
+    let config = root.join("config");
+    let repo = root.join("repo");
+    repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+    std::fs::create_dir_all(repo.join(".yadgar")).unwrap();
+    let file = repo.join(".yadgar/project-id");
+    std::fs::write(&file, "owner/other\n").unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let found = resolve(&repo, &config);
+
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(found, Resolution::Unreadable(canonical(&file)));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Review fix 2: a marker another user owns is skipped, as if absent. The
+/// effective uid is the seam: the test cannot chown.
+#[cfg(unix)]
+#[test]
+fn a_marker_another_user_owns_is_skipped() {
+    let root = crate::testserver::scratch_dir("project-marker-owner");
+    let folder = root.join("notes");
+    std::fs::create_dir_all(folder.join(".yadgar")).unwrap();
+    std::fs::write(folder.join(".yadgar/project-id"), "owner/repo\n").unwrap();
+    let me = effective_uid().expect("this process's uid");
+
+    assert_eq!(
+        marker_as(&folder, Some(me)),
+        Marker::Found("owner/repo".into())
+    );
+    assert_eq!(marker_as(&folder, Some(me.wrapping_add(1))), Marker::Absent);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Review fix 3: a key with a `.` or `..` segment names no project, from a
+/// marker or from an origin.
+#[test]
+fn a_key_with_a_dot_segment_names_no_project() {
+    let root = crate::testserver::scratch_dir("project-dot-segments");
+    let config = root.join("config");
+    let folder = root.join("notes");
+    std::fs::create_dir_all(folder.join(".yadgar")).unwrap();
+    for value in ["./local/x", "x/../local/x", "a/./b"] {
+        std::fs::write(folder.join(".yadgar/project-id"), format!("{value}\n")).unwrap();
+        assert!(
+            matches!(named(&folder), Named::Refused { .. }),
+            "{value:?}: {:?}",
+            named(&folder)
+        );
+        assert_eq!(derive(&folder, &config), None, "{value:?}");
+    }
+    let repo = root.join("repo");
+    repo_with_origin(&repo, "git@sentinel-forge:./local/x.git");
+    assert!(
+        matches!(named(&repo), Named::Refused { .. }),
+        "{:?}",
+        named(&repo)
+    );
+    assert_eq!(derive(&repo, &config), None);
+    assert_eq!(engine_key(&repo), None);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// A marker refused for a dot segment ends resolution as an unreadable one
+/// does: neither the origin nor the map is consulted.
+#[test]
+fn a_refused_marker_is_terminal_even_inside_a_mapped_folder() {
+    let root = crate::testserver::scratch_dir("project-refused-marker-terminal");
+    let config = root.join("config");
+    let work = root.join("work");
+    let repo = work.join("repo");
+    repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+    map_folder(&config, &work, "local/work");
+    std::fs::create_dir_all(repo.join(".yadgar")).unwrap();
+    std::fs::write(repo.join(".yadgar/project-id"), "x/../local/x\n").unwrap();
+
+    assert!(
+        matches!(resolve(&repo, &config), Resolution::Refused(_)),
+        "{:?}",
+        resolve(&repo, &config)
+    );
+    assert_eq!(derive(&repo, &config), None);
+    assert_eq!(engine_key(&repo), None);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Ownership is read before access: a foreign `.yadgar` that cannot be
+/// entered is skipped, not reported as unreadable.
+#[cfg(unix)]
+#[test]
+fn a_foreign_marker_directory_that_cannot_be_entered_is_skipped() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = crate::testserver::scratch_dir("project-foreign-eacces");
+    let folder = root.join("notes");
+    std::fs::create_dir_all(folder.join(".yadgar")).unwrap();
+    std::fs::write(folder.join(".yadgar/project-id"), "owner/repo\n").unwrap();
+    std::fs::set_permissions(
+        folder.join(".yadgar"),
+        std::fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
+    let me = effective_uid().expect("this process's uid");
+
+    let foreign = marker_as(&folder, Some(me.wrapping_add(1)));
+    let own = marker_as(&folder, Some(me));
+
+    std::fs::set_permissions(
+        folder.join(".yadgar"),
+        std::fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    assert_eq!(foreign, Marker::Absent);
+    assert!(matches!(own, Marker::Unreadable(_)), "{own:?}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// The uid probe failed: a present marker fails closed, as an unreadable one
+/// does. No project is named and the walk does not reach the origin.
+#[cfg(unix)]
+#[test]
+fn an_unknown_uid_makes_a_present_marker_unreadable() {
+    let root = crate::testserver::scratch_dir("project-uid-unknown");
+    let repo = root.join("repo");
+    repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+    std::fs::create_dir_all(repo.join(".yadgar")).unwrap();
+    std::fs::write(repo.join(".yadgar/project-id"), "owner/other\n").unwrap();
+    let file = canonical(&repo).join(".yadgar").join("project-id");
+
+    assert_eq!(marker_as(&repo, None), Marker::Unreadable(file));
+    // With no marker, an unknown uid changes nothing.
+    let bare = root.join("bare");
+    std::fs::create_dir_all(&bare).unwrap();
+    assert_eq!(marker_as(&bare, None), Marker::Absent);
     std::fs::remove_dir_all(&root).ok();
 }

@@ -13,11 +13,13 @@
 //! ledger. THE GATEWAY'S PROJECT REGISTRY IS THE SCOPE: a session whose
 //! directory names no project, or names one the gateway answers is not
 //! registered (`error.data.reason` `PROJECT_UNRESOLVABLE` or
-//! `PROJECT_UNREGISTERED_ORG` on a 400), gets NO OUTPUT AT ALL. One exception:
-//! `PROJECT_UNREGISTERED_PERSONAL` means the session sent a private `local/`
-//! path, so it gets ONE line naming `yaadgaar project create` (ADR-1767), and
-//! still no list. Only a registered project gets the list and the line saying
-//! its tasks live in yaadgaar.
+//! `PROJECT_UNREGISTERED_ORG` on a 400), gets NO OUTPUT AT ALL. Two
+//! exceptions get ONE line naming `yaadgaar project create`, and still no
+//! list: `PROJECT_UNREGISTERED_PERSONAL` (the gateway holds no project of the
+//! caller's by that name), and a plain folder that no map line covers
+//! (ADR-1784 R5) — except `/`, `$HOME` and `/tmp`, where create refuses to
+//! run. Only a registered project gets the list and the line saying its
+//! tasks live in yaadgaar.
 //!
 //! ## What reaches the agent
 //!
@@ -324,7 +326,15 @@ pub fn context_text_in(
     // The project map lives in the config dir: the loaded config's own, else
     // the one it was looked for in.
     let config_dir = config.as_ref().map_or(unloaded_dir, Config::dir);
-    crate::project::derive(&cwd, config_dir)?;
+    let resolution = crate::project::resolve(&cwd, config_dir);
+    // AN UNMAPPED PLAIN FOLDER gets the one line naming `project create`
+    // (ADR-1784 R5), logged in or not. Not where create refuses to run.
+    if resolution == crate::project::Resolution::Unmapped
+        && !crate::project::refused_folder(&cwd, env.home.as_deref())
+    {
+        return Some(render::FOLDER_HINT.to_string());
+    }
+    crate::project::name_of(resolution)?;
     let config = match config {
         Ok(config) => config,
         Err(ConfigError::Missing) => return Some(notice(&Failure::NotLoggedIn)),

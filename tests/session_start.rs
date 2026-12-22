@@ -105,10 +105,12 @@ fn an_unreadable_payload_still_starts_the_session_with_a_notice() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Out of scope: no project, so not one byte on stdout — not even a newline —
-/// logged in or not.
+/// Out of scope: no project in `$HOME`, so not one byte on stdout — not even
+/// a newline — logged in or not. `HOME` is the scratch directory the hook
+/// runs in: an unmapped plain folder elsewhere gets the `project create`
+/// line (ADR-1784 R5), but not `$HOME`, where create refuses to run.
 #[test]
-fn a_directory_naming_no_project_prints_nothing() {
+fn the_home_directory_naming_no_project_prints_nothing() {
     let dir = scratch("no-project");
     let payload = format!(r#"{{"cwd":"{}"}}"#, dir.display());
     for logged_in in [false, true] {

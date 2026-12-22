@@ -35,20 +35,25 @@ lose its tasks with nothing to report.
 
 ## Commands
 
-| Command                             | What it does                                                                                                                                                                                                                                                                                                                                    |
-| ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `yaadgaar login`                    | Asks for the gateway address and your credentials once and stores both together. It registers nothing — `install` owns every file the agent client reads.                                                                                                                                                                                       |
-| `yaadgaar enrol`                    | Redeems an admin's enrolment token: sets your password, prints your username, and stores the gateway address and credential. Replaces `login` on the first machine.                                                                                                                                                                             |
-| `yaadgaar whoami`                   | Prints who your saved credential names: your `user_id`, your account segment, and your private project prefix `local/<account_segment>/`. It never prints the credential.                                                                                                                                                                       |
-| `yaadgaar serve`                    | The stdio MCP server the agent spawns. Not run by hand.                                                                                                                                                                                                                                                                                         |
-| `yaadgaar install`                  | Registers the hooks, the rules reference and the MCP entry, in the agent client's **user-level** config — once per machine, never per repository.                                                                                                                                                                                               |
-| `yaadgaar uninstall`                | Removes what `install` added, and nothing else.                                                                                                                                                                                                                                                                                                 |
-| `yaadgaar verify`                   | Reports drift in the installed environment. Scheduled, not remembered — the daemon cannot see `~/.claude/settings.json`, so nothing server-side can ever notice.                                                                                                                                                                                |
-| `yaadgaar hook <event>`             | What `settings.json` invokes. A hook is a dispatch, not a program.                                                                                                                                                                                                                                                                              |
-| `yaadgaar admin issue-enrolment`    | Issues an enrolment token for an existing user (`--user-id`): a first enrolment or a password reset, sent with your own administrator credential. Writes the token only where you name, with `--out <new file>` (0600) or `--stdout`. `--revoke-existing` revokes the user's existing credentials on redemption (a reset after a lost machine). |
-| `yaadgaar admin revoke-credentials` | Revokes every live credential a user holds, now (`--user-id yadgar:user:<uuidv7>`), sent with your own administrator credential. Prints the count revoked and the count of outstanding enrolments voided. It does not change the password or lock the account. You cannot revoke your own credentials, and it asks no confirmation.             |
-| `yaadgaar admin list-credentials`   | Lists a user's live credentials (`--user-id`), one row each: id, created, expires, label. Follows every page. Never lists a token.                                                                                                                                                                                                              |
-| `yaadgaar admin revoke-credential`  | Revokes one credential (`--user-id`, `--credential-id` from `list-credentials`), sent with your own administrator credential. You may revoke your own.                                                                                                                                                                                          |
+| Command                               | What it does                                                                                                                                                                                                                                                                                                                                    |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `yaadgaar login`                      | Asks for the gateway address and your credentials once and stores both together. It registers nothing — `install` owns every file the agent client reads.                                                                                                                                                                                       |
+| `yaadgaar enrol`                      | Redeems an admin's enrolment token: sets your password, prints your username, and stores the gateway address and credential. Replaces `login` on the first machine.                                                                                                                                                                             |
+| `yaadgaar whoami`                     | Prints who your saved credential names: your `user_id`, your account segment, and your private project prefix `local/<account_segment>/`. It never prints the credential.                                                                                                                                                                       |
+| `yaadgaar project create`             | Creates your own project for this repository or folder (see [Projects](#projects)). Takes no name: a repository is named by its origin, a plain folder `local/<folder name>`.                                                                                                                                                                   |
+| `yaadgaar project list`               | Lists your own projects with their status, and this machine's folder map.                                                                                                                                                                                                                                                                       |
+| `yaadgaar project forget <path>`      | Removes one folder from this machine's map. Sends nothing.                                                                                                                                                                                                                                                                                      |
+| `yaadgaar project rename <old> <new>` | Renames one of your own projects; the old name stays as an alias.                                                                                                                                                                                                                                                                               |
+| `yaadgaar project archive <name>`     | Archives one of your own projects: reads answer, writes are refused. `unarchive` undoes it.                                                                                                                                                                                                                                                     |
+| `yaadgaar serve`                      | The stdio MCP server the agent spawns. Not run by hand.                                                                                                                                                                                                                                                                                         |
+| `yaadgaar install`                    | Registers the hooks, the rules reference and the MCP entry, in the agent client's **user-level** config — once per machine, never per repository.                                                                                                                                                                                               |
+| `yaadgaar uninstall`                  | Removes what `install` added, and nothing else.                                                                                                                                                                                                                                                                                                 |
+| `yaadgaar verify`                     | Reports drift in the installed environment. Scheduled, not remembered — the daemon cannot see `~/.claude/settings.json`, so nothing server-side can ever notice.                                                                                                                                                                                |
+| `yaadgaar hook <event>`               | What `settings.json` invokes. A hook is a dispatch, not a program.                                                                                                                                                                                                                                                                              |
+| `yaadgaar admin issue-enrolment`      | Issues an enrolment token for an existing user (`--user-id`): a first enrolment or a password reset, sent with your own administrator credential. Writes the token only where you name, with `--out <new file>` (0600) or `--stdout`. `--revoke-existing` revokes the user's existing credentials on redemption (a reset after a lost machine). |
+| `yaadgaar admin revoke-credentials`   | Revokes every live credential a user holds, now (`--user-id yadgar:user:<uuidv7>`), sent with your own administrator credential. Prints the count revoked and the count of outstanding enrolments voided. It does not change the password or lock the account. You cannot revoke your own credentials, and it asks no confirmation.             |
+| `yaadgaar admin list-credentials`     | Lists a user's live credentials (`--user-id`), one row each: id, created, expires, label. Follows every page. Never lists a token.                                                                                                                                                                                                              |
+| `yaadgaar admin revoke-credential`    | Revokes one credential (`--user-id`, `--credential-id` from `list-credentials`), sent with your own administrator credential. You may revoke your own.                                                                                                                                                                                          |
 
 `enrol` (first machine) or `login` (any other), then `install`, is the whole
 setup, and `verify` is the one to schedule. The project key is read once, from
@@ -188,6 +193,43 @@ Unlike `revoke-credentials`, an administrator may revoke their own credential
 here (ADR-0972 (2)). Both commands need gateway#127 or later; an older gateway
 answers 404 and the command says so.
 
+### Projects
+
+Only a person running `yaadgaar project create` creates a project (ADR-1784
+R4). The command takes no name argument; it deduces one:
+
+- **In a repository** (a `.yadgar/project-id`, else an `origin`), the name is
+  that file's contents or `owner/repo`. `--name` is refused there: write the
+  name by hand into `.yadgar/project-id` instead.
+- **In a plain folder** (no git, or git with no `origin`), the name is
+  `local/<folder name>`, and the folder is added to this machine's map,
+  `project-map.json` in the client config directory:
+
+  ```json
+  { "version": 2, "folders": { "/home/me/notes": "local/notes" } }
+  ```
+
+  The folder name must be one segment of `a-z`, `0-9`, `.`, `_` and `-` after
+  lowercasing. Otherwise the command refuses and suggests a legal `--name`
+  (`My Notes` gives `--name my-notes`). `/`, `$HOME` and `/tmp` are refused,
+  and so is a folder inside a mapped folder unless you pass `--nested`.
+
+If another folder on this machine already maps to the same name, the command
+prints both paths. On a terminal it asks: `join` (move the name here), a new
+name, or `stop`. Without a terminal it exits non-zero and says to run again
+with `--join` or `--name <other>`. If the project already exists on another
+machine, the command maps this folder to it and prints `joined`. If it is
+archived, the command maps it and prints the `yaadgaar project unarchive`
+command to run.
+
+A version 1 map (repository entries from ADR-1767) is read once: each entry
+is printed as dropped, and the next write leaves a version 2 file. Writes hold
+`project-map.json.lock`, so two creates at once keep both lines.
+
+The commands call the gateway's `POST /project/{create,rename,archive,unarchive}`
+routes (gateway 0.17.0 or later) with the saved login, and `list_projects` for
+`project list`. An older gateway answers 404 and the command says so.
+
 ### Finding your private project prefix
 
 A private project path is `local/<account_segment>/…` (ADR-0954). Ask the
@@ -289,45 +331,33 @@ To move to a newer release, `pipx install --force yaadgaar==<version>`.
    yaadgaar install
    ```
 
-3. **Name the project.** Each call carries a project key, read once when the
-   agent starts `yaadgaar serve`, from the directory the session starts in: the first `.yadgar/project-id` file
-   found walking up from it, otherwise the git `origin` remote reduced to
-   `owner/repo`. With neither, no key is sent and the gateway refuses calls
-   that need one; the client adds a reason to that refusal that names
-   `.yadgar/project-id`. A deployment whose gateway runs project validation in
-   enforcing mode also refuses a key that is not registered or that does not
-   resolve, and this client has no command that registers one. The client does
-   not check the key itself. It sends the key it found, and the gateway decides.
-   The refusal reaches the agent as a tool error that holds the gateway's own
-   message: `yadgar gateway answered <status>: <message>`. The client adds
-   nothing to that message when it did send a key. Ask the deployment's admin
-   to register the key, or write the registered key into `.yadgar/project-id`.
+3. **Name the project.** Each call carries a project name, read once when the
+   agent starts `yaadgaar serve`, from the directory the session starts in.
+   The first source that names one wins (ADR-1784):
+   1. the first `.yadgar/project-id` file found walking up from it, written by
+      hand. A file that exists and cannot be read names no project, and the
+      client logs the file's path;
+   2. the git `origin` remote, reduced to `owner/repo` (host dropped,
+      lowercased);
+   3. for a folder with neither, the longest folder in this machine's project
+      map that contains it (see [Projects](#projects)).
+
+   With none, no name is sent and the gateway refuses calls that need one; the
+   client adds a reason to that refusal that names `yaadgaar project create`.
+   The gateway refuses a name that it registers no project for, and its
+   message names the same command. Run it once in the repository or folder:
 
    ```bash
-   mkdir -p .yadgar && printf '%s\n' 'owner/repo' > .yadgar/project-id
+   yaadgaar project create
    ```
 
-   A key can also be refused with HTTP 403 and the reason `PROJECT_NOT_MEMBER`,
-   when the gateway runs project validation in `enforcing` mode. In `counting`
-   mode the call is counted and served, and the agent sees no 403. The account
-   may not reach that project. Three shapes give this answer: a `local/…`
-   project that another account owns (refused even when it is not registered),
-   a project that has another account's `local/…` project beneath it, and an
-   organisation project that none of the account's teams holds a grant on
-   (ADR-0962). The organisation case needs both settings: project validation
-   `enforcing` AND `orgGrants: enforcing`. A read and a write get the same
-   answer. With `orgGrants: enforcing` the message is the same for every shape,
-   so it does not say which one applied. The agent sees
-   `yadgar gateway rejected the credential (403 Forbidden): <message>`. That
-   text does not contain the `PROJECT_NOT_MEMBER` token. The token is only in
-   `error.data.reason` and in the gateway's refusal metric, because the client
-   drops the reason. The credential is valid, and logging in again as the same
-   account does not change the answer. For a personal project, use your own
-   prefix (see
-   [Finding your private project prefix](#finding-your-private-project-prefix)).
-   For an organisation project, ask an administrator for a team grant. Under
-   `orgGrants: enforcing`, a team that holds only a read grant gets
-   `PROJECT_READ_ONLY` (also 403) on a write.
+   A key can also be refused with HTTP 403 and the reason `PROJECT_NOT_MEMBER`:
+   the account holds no team grant on that organisation project (ADR-0962).
+   The agent sees `yadgar gateway rejected the credential (403 Forbidden):
+<message>`. The credential is valid, and logging in again as the same
+   account does not change the answer. Ask an administrator for a team grant.
+   A team that holds only a read grant gets `PROJECT_READ_ONLY` (also 403) on
+   a write.
 
 4. **Verify**, now and on a schedule. It exits non-zero when the installed
    environment has drifted from what `install` left.

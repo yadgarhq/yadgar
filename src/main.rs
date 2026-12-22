@@ -171,7 +171,7 @@ enum Command {
     /// (ADR-0959, ADR-0954). Never prints the credential itself.
     Whoami,
 
-    /// Your own private project for this repository (ADR-1767).
+    /// Create and manage your own projects (ADR-1784).
     Project {
         #[command(subcommand)]
         command: project::cli::ProjectCommand,

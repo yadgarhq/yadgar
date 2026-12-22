@@ -72,9 +72,9 @@ impl Context {
             // "this directory" in a file that cannot show which one is a message
             // nobody can act on.
             tracing::warn!(
-                "no project identity for {}: no .yadgar/project-id, project map entry \
-                 or `origin` remote named one (or the project map could not be read). \
-                 Calls needing a project will be scoped without one.",
+                "no project identity for {}: no readable .yadgar/project-id, `origin` \
+                 remote or project map line named one (or the project map could not be \
+                 read). Calls needing a project will be scoped without one.",
                 cwd.display()
             );
         }
@@ -86,7 +86,7 @@ impl Context {
     }
 
     /// No project, on purpose, and the install id: for a tool the gateway
-    /// serves unscoped (ADR-1767). No directory, because none was read.
+    /// serves unscoped (`list_projects`). No directory, because none was read.
     pub(super) fn unscoped(config: &Config) -> Self {
         Self {
             project: None,
@@ -128,19 +128,19 @@ impl Context {
         Some(match &self.directory {
             Some(dir) => format!(
                 "this client sent no project header: nothing named a usable workspace for \
-                 `{dir}`. Write the project key into `{dir}/.yadgar/project-id`, or start \
-                 the agent in a checkout whose `origin` remote names the project; for a \
-                 private repository, run `yaadgaar project create` there first.",
+                 `{dir}`. Run `yaadgaar project create` there (a repository or a plain \
+                 folder), or write the project name into `{dir}/.yadgar/project-id`, or \
+                 start the agent in a checkout whose `origin` remote names the project.",
                 dir = dir.display()
             ),
             // Unreachable from `serve`, which always discovers. Worded so it is
             // still followable rather than truncated, because a message that
             // exists only in a test is one nobody proofreads.
             None => "this client sent no project header: nothing named a usable workspace \
-                     for the directory this server was started in. Write the project key \
-                     into its `.yadgar/project-id`, or start the agent in a checkout whose \
-                     `origin` remote names the project; for a private repository, run \
-                     `yaadgaar project create` there first."
+                     for the directory this server was started in. Run `yaadgaar project \
+                     create` there (a repository or a plain folder), or write the project \
+                     name into its `.yadgar/project-id`, or start the agent in a checkout \
+                     whose `origin` remote names the project."
                 .to_string(),
         })
     }

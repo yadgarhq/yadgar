@@ -160,8 +160,8 @@ pub(super) fn create_hint(reason: Option<&str>) -> Option<&'static str> {
         "PROJECT_UNREGISTERED_PERSONAL" | "PROJECT_UNREGISTERED_ORG" | "PROJECT_UNRESOLVABLE"
     )
     .then_some(
-        "the gateway registers no project for this workspace. To use your own private \
-         project for this repository, run `yaadgaar project create` in it, then start a \
-         new session",
+        "the gateway registers no project for this workspace. To create your own \
+         project for this repository or folder, run `yaadgaar project create` in it, then \
+         start a new session",
     )
 }

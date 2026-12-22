@@ -451,29 +451,96 @@ fn no_saved_login_is_a_notice_naming_login() {
 }
 
 #[test]
-fn a_directory_naming_no_project_prints_nothing_and_makes_no_call() {
+fn an_unmapped_plain_folder_prints_the_create_line_and_makes_no_call() {
     // The config points at a port nothing listens on: a call would be an
-    // "unreachable" notice, so no output at all proves no call was made.
+    // "unreachable" notice, so the line alone proves no call was made.
     let dir = crate::testserver::scratch_dir("session-start-no-project");
     let config = Config::new(&dir, "http://127.0.0.1:1/".into(), SENTINEL_TOKEN.into());
 
     let text = context_text(Ok(payload_for(&dir)), Ok(config), None, DEADLINE);
 
+    assert_eq!(text.as_deref(), Some(render::FOLDER_HINT));
+    assert!(render::FOLDER_HINT.contains("`yaadgaar project create`"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// No login either: the same one line. The project is resolved first.
+#[test]
+fn an_unmapped_plain_folder_prints_the_create_line_when_not_logged_in() {
+    // A scratch config dir and env: a plain folder reads the map, and the
+    // real one must never be read.
+    let dir = crate::testserver::scratch_dir("session-start-no-project-no-login");
+    let env = crate::harness::Env {
+        home: Some(dir.join("home")),
+        state_home: Some(dir.join("state")),
+        ..crate::harness::Env::default()
+    };
+    let text = context_text_in(
+        Ok(payload_for(&dir)),
+        Err(ConfigError::Missing),
+        None,
+        DEADLINE,
+        &env,
+        &dir.join("config"),
+    );
+    assert_eq!(text.as_deref(), Some(render::FOLDER_HINT));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Where create refuses to run, the line would advise a refused command:
+/// `$HOME` (and `/`, `/tmp`) print nothing.
+#[test]
+fn the_home_folder_prints_nothing() {
+    let dir = crate::testserver::scratch_dir("session-start-home");
+    let env = crate::harness::Env {
+        home: Some(dir.clone()),
+        state_home: Some(dir.join("state")),
+        ..crate::harness::Env::default()
+    };
+    let text = context_text_in(
+        Ok(payload_for(&dir)),
+        Err(ConfigError::Missing),
+        None,
+        DEADLINE,
+        &env,
+        &dir.join("config"),
+    );
+    assert_eq!(text, None);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// #1069 item 1: an unreadable `.yadgar/project-id` names no project, and
+/// the create line would be wrong advice: the file exists.
+#[test]
+fn an_unreadable_project_id_file_prints_nothing() {
+    let dir = crate::testserver::scratch_dir("session-start-unreadable-marker");
+    std::fs::create_dir_all(dir.join(".yadgar")).unwrap();
+    std::fs::write(dir.join(".yadgar/project-id"), [0xff, 0xfe]).unwrap();
+    let text = context_text(
+        Ok(payload_for(&dir)),
+        Err(ConfigError::Missing),
+        None,
+        DEADLINE,
+    );
     assert_eq!(text, None);
     std::fs::remove_dir_all(&dir).ok();
 }
 
 /// NOT LOGGED IN, THE MAP IS READ FROM THE DIR THE CONFIG WAS LOOKED FOR IN,
-/// handed in, never the real one. A map there that cannot be read names no
-/// project (ADR-0227), so there is no notice either.
+/// handed in, never the real one: a folder mapped there names a project, so
+/// the not-logged-in notice is printed.
 #[test]
 fn not_logged_in_reads_the_map_from_the_injected_config_dir() {
     let dir = crate::testserver::scratch_dir("session-start-no-login-map");
-    let repo = dir.join("repo");
-    crate::project::tests::repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+    let folder = dir.join("notes");
+    std::fs::create_dir_all(&folder).unwrap();
     let unloaded = dir.join("config");
     std::fs::create_dir_all(&unloaded).unwrap();
-    std::fs::write(unloaded.join("project-map.json"), "not json").unwrap();
+    let line = json!({
+        "version": 2,
+        "folders": { crate::project::canonical(&folder).display().to_string(): "local/notes" },
+    });
+    std::fs::write(unloaded.join("project-map.json"), line.to_string()).unwrap();
     let env = crate::harness::Env {
         home: Some(dir.clone()),
         state_home: Some(dir.join("state")),
@@ -481,28 +548,39 @@ fn not_logged_in_reads_the_map_from_the_injected_config_dir() {
     };
 
     let text = context_text_in(
-        Ok(payload_for(&repo)),
+        Ok(payload_for(&folder)),
         Err(ConfigError::Missing),
         None,
         DEADLINE,
         &env,
         &unloaded,
-    );
+    )
+    .expect("a mapped folder names a project");
 
-    assert_eq!(text, None);
+    assert!(text.contains("not logged in"), "{text}");
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// No project and no login: still nothing. The project is resolved first, so
-/// a person who never logged in sees no notice outside a project.
+/// A folder the map should name, and a map that cannot be read: nothing,
+/// neither a notice nor the create line (ADR-0227).
 #[test]
-fn a_directory_naming_no_project_prints_nothing_even_when_not_logged_in() {
-    let dir = crate::testserver::scratch_dir("session-start-no-project-no-login");
-    let text = context_text(
+fn an_unreadable_map_prints_nothing_for_a_plain_folder() {
+    let dir = crate::testserver::scratch_dir("session-start-bad-map");
+    let unloaded = dir.join("config");
+    std::fs::create_dir_all(&unloaded).unwrap();
+    std::fs::write(unloaded.join("project-map.json"), "not json").unwrap();
+    let env = crate::harness::Env {
+        home: Some(dir.join("home")),
+        state_home: Some(dir.join("state")),
+        ..crate::harness::Env::default()
+    };
+    let text = context_text_in(
         Ok(payload_for(&dir)),
         Err(ConfigError::Missing),
         None,
         DEADLINE,
+        &env,
+        &unloaded,
     );
     assert_eq!(text, None);
     std::fs::remove_dir_all(&dir).ok();

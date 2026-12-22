@@ -127,28 +127,23 @@ fn the_filename_is_keyed_on_the_project_id_file_casefolded() {
     assert_eq!(read(&path)["project"], "Sentinel-Org/Straße");
 }
 
-const MAPPED: &str = "local/sentinel-uuid/owner/repo";
-
-/// A checkout of `Owner/Repo` under *dir*, with NO `.yadgar/project-id`, and
-/// a config directory whose project map sends it to [`MAPPED`].
-fn mapped_workspace(label: &str) -> (PathBuf, PathBuf, PathBuf) {
-    let dir = crate::testserver::scratch_dir(label);
-    let repo = dir.join("repo");
-    crate::project::tests::repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+/// A plain folder `notes` under *dir*, mapped to `local/notes` (ADR-1784 R5),
+/// and the config directory whose project map says so.
+fn mapped_folder(label: &str) -> (PathBuf, PathBuf, PathBuf) {
+    let dir = crate::project::canonical(&crate::testserver::scratch_dir(label));
+    let folder = dir.join("notes");
+    std::fs::create_dir_all(&folder).unwrap();
     let config_dir = dir.join("config");
     std::fs::create_dir_all(&config_dir).unwrap();
-    std::fs::write(
-        config_dir.join("project-map.json"),
-        format!(r#"{{"version":1,"projects":{{"owner/repo":"{MAPPED}"}}}}"#),
-    )
-    .unwrap();
-    (dir, repo, config_dir)
+    let map = json!({"version": 2, "folders": {folder.display().to_string(): "local/notes"}});
+    std::fs::write(config_dir.join("project-map.json"), map.to_string()).unwrap();
+    (dir, folder, config_dir)
 }
 
-/// Session start in the mapped *repo*: the text and the request as sent.
-fn start_mapped(
+/// Session start in *cwd*: the text and the request as sent.
+fn start_in(
     dir: &Path,
-    repo: &Path,
+    cwd: &Path,
     config_dir: &Path,
     status: &'static str,
     body: &'static str,
@@ -156,51 +151,56 @@ fn start_mapped(
     let rt = tokio::runtime::Runtime::new().unwrap();
     let (addr, served) = rt.block_on(crate::testserver::answer_once(status, body));
     let config = Config::new(config_dir, format!("http://{addr}/"), "tok".into());
-    let payload = json!({"hook_event_name": "SessionStart", "cwd": repo.display().to_string()});
+    let payload = json!({"hook_event_name": "SessionStart", "cwd": cwd.display().to_string()});
     let text = context_text_in(Ok(payload), Ok(config), None, DEADLINE, &env(dir), dir);
     (text, rt.block_on(served).unwrap())
 }
 
-/// THE RECORD IS KEYED ON THE ENGINE'S MINT, NOT ON WHAT WAS SENT (ADR-1767).
-/// The gateway is asked about the mapped path, while the engine looks for its
-/// own key, the bare origin, and refuses a record whose `project` differs.
+/// A REPOSITORY IS ASKED ABOUT BY ITS ORIGIN, even with a map line over the
+/// folder it sits in (ADR-1784 R6), and the record is that same key.
 #[test]
-fn a_mapped_repo_asks_with_the_mapped_path_and_records_the_bare_origin() {
-    let (dir, repo, config_dir) = mapped_workspace("registry-mapped");
-    let (text, request) = start_mapped(&dir, &repo, &config_dir, "200 OK", LISTED);
+fn a_repo_inside_a_mapped_folder_asks_with_its_origin_and_records_it() {
+    let (dir, folder, config_dir) = mapped_folder("registry-repo-in-folder");
+    let repo = folder.join("repo");
+    crate::project::tests::repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+    let (text, request) = start_in(&dir, &repo, &config_dir, "200 OK", LISTED);
     assert!(text.is_some());
     assert!(
         request
             .to_lowercase()
-            .contains(&format!("x-yadgar-project: {MAPPED}")),
+            .contains("x-yadgar-project: owner/repo\r\n"),
         "{request}"
     );
     let body = read(&registry(&dir).join("owner%2Frepo.json"));
-    assert_eq!(body["project"], "owner/repo");
     assert_eq!(body["registered"], true);
-    let names: Vec<_> = std::fs::read_dir(registry(&dir))
-        .unwrap()
-        .map(|e| e.unwrap().file_name())
-        .collect();
-    assert_eq!(
-        names,
-        ["owner%2Frepo.json"],
-        "a record under the mapped path"
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A MAPPED FOLDER IS ASKED ABOUT BY ITS MAP NAME. The memory engine has no
+/// key for a plain folder, so no record is written.
+#[test]
+fn a_mapped_folder_asks_with_its_name_and_writes_no_record() {
+    let (dir, folder, config_dir) = mapped_folder("registry-mapped-folder");
+    let (text, request) = start_in(&dir, &folder, &config_dir, "200 OK", LISTED);
+    assert!(text.is_some());
+    assert!(
+        request
+            .to_lowercase()
+            .contains("x-yadgar-project: local/notes\r\n"),
+        "{request}"
     );
+    assert!(!registry(&dir).exists(), "a record for a plain folder");
     std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
-fn a_mapped_repo_the_gateway_lacks_gets_the_hint_and_a_false_bare_record() {
+fn a_mapped_folder_the_gateway_lacks_gets_the_create_hint() {
     const PERSONAL: &str = r#"{"error":{"code":-32600,"data":{"reason":"PROJECT_UNREGISTERED_PERSONAL"},"message":"not registered"},"id":1,"jsonrpc":"2.0"}"#;
-    let (dir, repo, config_dir) = mapped_workspace("registry-mapped-personal");
-    let (text, request) = start_mapped(&dir, &repo, &config_dir, "400 Bad Request", PERSONAL);
+    let (dir, folder, config_dir) = mapped_folder("registry-mapped-personal");
+    let (text, request) = start_in(&dir, &folder, &config_dir, "400 Bad Request", PERSONAL);
     assert!(text
         .expect("the hint")
         .contains("`yaadgaar project create`"));
-    assert!(request.to_lowercase().contains(MAPPED), "{request}");
-    let body = read(&registry(&dir).join("owner%2Frepo.json"));
-    assert_eq!(body["project"], "owner/repo");
-    assert_eq!(body["registered"], false);
+    assert!(request.to_lowercase().contains("local/notes"), "{request}");
     std::fs::remove_dir_all(&dir).ok();
 }

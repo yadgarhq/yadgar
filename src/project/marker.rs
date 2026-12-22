@@ -75,51 +75,63 @@ pub(crate) fn marker_as(start: &Path, me: Option<u32>) -> Marker {
     for dir in start.ancestors() {
         let marker_dir = dir.join(".yadgar");
         let candidate = marker_dir.join("project-id");
+        // OWNERSHIP BEFORE ACCESS. The owner of `.yadgar` needs no access to
+        // its contents, so a foreign marker directory is skipped even when it
+        // cannot be entered; only one of this user's own can be Unreadable.
         // METADATA, NOT `is_file`: `is_file` is `false` for a file this
-        // process may not look at (EACCES), and the walk would pass over a
-        // marker it cannot read. Only NotFound means absent.
-        let inspected =
-            std::fs::symlink_metadata(&marker_dir).and_then(|_| std::fs::metadata(&candidate));
-        match inspected {
+        // process may not look at (EACCES). Only NotFound means absent.
+        let dir_meta = match std::fs::symlink_metadata(&marker_dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            other => other,
+        };
+        if let Some(owner) = foreign(dir_meta.as_ref().ok(), me) {
+            skipped(&marker_dir, owner);
+            continue;
+        }
+        let file_meta = match std::fs::symlink_metadata(&candidate) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return Marker::Unreadable(candidate),
+            Ok(meta) => meta,
+        };
+        if let Some(owner) = foreign(Some(&file_meta), me) {
+            skipped(&candidate, owner);
+            continue;
+        }
+        match std::fs::metadata(&candidate) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(_) => return Marker::Unreadable(candidate),
             Ok(meta) if !meta.is_file() => continue,
             Ok(_) => {}
-        }
-        if let Some(owner) = foreign_owner(&marker_dir, &candidate, me) {
-            tracing::warn!(
-                "{} is owned by uid {owner}, not by this user, so it is skipped",
-                candidate.display()
-            );
-            continue;
         }
         return read_marker(&start, dir, candidate);
     }
     Marker::Absent
 }
 
-/// The owner of `.yadgar` or of `project-id` when it is not *me*, read
-/// without following a link. Fails closed: an unknown uid, or a metadata
-/// read that fails, counts as foreign (`u32::MAX`). Windows has no uid, and
-/// keeps the earlier behaviour.
+/// The owner in *meta* when it is not *me*. Fails closed: an unknown uid,
+/// or metadata that could not be read, counts as foreign (`u32::MAX`).
+/// Windows has no uid, and keeps the earlier behaviour.
 #[cfg(unix)]
-fn foreign_owner(marker_dir: &Path, candidate: &Path, me: Option<u32>) -> Option<u32> {
+fn foreign(meta: Option<&std::fs::Metadata>, me: Option<u32>) -> Option<u32> {
     use std::os::unix::fs::MetadataExt;
-    let Some(me) = me else {
-        return Some(u32::MAX);
-    };
-    [marker_dir, candidate]
-        .into_iter()
-        .find_map(|path| match std::fs::symlink_metadata(path) {
-            Ok(meta) if meta.uid() == me => None,
-            Ok(meta) => Some(meta.uid()),
-            Err(_) => Some(u32::MAX),
-        })
+    match (meta.map(MetadataExt::uid), me) {
+        (Some(owner), Some(me)) if owner == me => None,
+        (Some(owner), _) => Some(owner),
+        (None, _) => Some(u32::MAX),
+    }
 }
 
 #[cfg(not(unix))]
-fn foreign_owner(_: &Path, _: &Path, _: Option<u32>) -> Option<u32> {
+fn foreign(_: Option<&std::fs::Metadata>, _: Option<u32>) -> Option<u32> {
     None
+}
+
+/// Say on stderr that *path* is skipped for its owner.
+fn skipped(path: &Path, owner: u32) {
+    tracing::warn!(
+        "{} is owned by uid {owner}, not by this user, so it is skipped",
+        path.display()
+    );
 }
 
 /// Read the marker at *candidate*, in *dir*, found walking up from *start*.

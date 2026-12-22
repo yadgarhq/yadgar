@@ -57,6 +57,9 @@ pub enum Resolution {
     Unreadable(PathBuf),
     /// The project map would decide, and it cannot be read: no project.
     MapUnreadable(String),
+    /// A `.yadgar/project-id` whose value names no project (a `.` or `..`
+    /// segment): no project, and neither the origin nor the map is read.
+    Refused(String),
     /// A plain folder no map line covers: `yaadgaar project create` names it.
     Unmapped,
 }
@@ -85,7 +88,7 @@ pub fn name_of(resolution: Resolution) -> Option<String> {
             );
             None
         }
-        Resolution::MapUnreadable(why) => {
+        Resolution::MapUnreadable(why) | Resolution::Refused(why) => {
             tracing::warn!("{why}");
             None
         }
@@ -98,6 +101,7 @@ pub fn resolve(cwd: &Path, config_dir: &Path) -> Resolution {
     match source(cwd) {
         Some(Source::File(key) | Source::Origin(key)) => return Resolution::Named(key),
         Some(Source::Unreadable(path)) => return Resolution::Unreadable(path),
+        Some(Source::Refused(said)) => return Resolution::Refused(said),
         None => {}
     }
     let map = match map::load(config_dir) {
@@ -124,7 +128,7 @@ pub(crate) fn canonical(path: &Path) -> PathBuf {
 pub fn engine_key(cwd: &Path) -> Option<String> {
     match source(cwd)? {
         Source::File(key) | Source::Origin(key) => Some(key),
-        Source::Unreadable(_) => None,
+        Source::Unreadable(_) | Source::Refused(_) => None,
     }
 }
 
@@ -134,6 +138,8 @@ enum Source {
     File(String),
     Origin(String),
     Unreadable(PathBuf),
+    /// A marker whose value names no project: terminal, as [`Source::Unreadable`].
+    Refused(String),
 }
 
 /// [`named`], as resolution reads it: a refused key names nothing, and the
@@ -143,11 +149,20 @@ fn source(cwd: &Path) -> Option<Source> {
         Named::File(id) => Some(Source::File(id)),
         Named::Origin(key) => Some(Source::Origin(key)),
         Named::Unreadable(path) => Some(Source::Unreadable(path)),
-        Named::Refused { from, key, why } => {
-            tracing::warn!(
+        Named::Refused {
+            from,
+            key,
+            why,
+            terminal,
+        } => {
+            let said = format!(
                 "{from} for {} names `{key}`, which names no project: {why}",
                 cwd.display()
             );
+            if terminal {
+                return Some(Source::Refused(said));
+            }
+            tracing::warn!("{said}");
             None
         }
         Named::Nothing => None,
@@ -166,10 +181,13 @@ pub(crate) enum Named {
     Unreadable(PathBuf),
     /// A key that names no project: an origin [`origin_refusal`] refused,
     /// or a marker with a `.` or `..` segment. *from* says which, in words.
+    /// A refused MARKER is *terminal*: resolution reads neither the origin
+    /// nor the map after it, as for an unreadable one.
     Refused {
         from: String,
         key: String,
         why: &'static str,
+        terminal: bool,
     },
     /// Neither: a plain folder, or a repository with no origin.
     Nothing,
@@ -187,6 +205,7 @@ pub(crate) fn named(cwd: &Path) -> Named {
                     from: "`.yadgar/project-id`".to_string(),
                     key: id,
                     why,
+                    terminal: true,
                 },
                 None => Named::File(id),
             };
@@ -201,6 +220,7 @@ pub(crate) fn named(cwd: &Path) -> Named {
                 from: "the `origin` remote".to_string(),
                 key,
                 why,
+                terminal: false,
             },
             None => Named::Origin(key),
         },

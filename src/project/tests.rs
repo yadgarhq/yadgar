@@ -896,3 +896,56 @@ fn a_key_with_a_dot_segment_names_no_project() {
     assert_eq!(engine_key(&repo), None);
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// A marker refused for a dot segment ends resolution as an unreadable one
+/// does: neither the origin nor the map is consulted.
+#[test]
+fn a_refused_marker_is_terminal_even_inside_a_mapped_folder() {
+    let root = crate::testserver::scratch_dir("project-refused-marker-terminal");
+    let config = root.join("config");
+    let work = root.join("work");
+    let repo = work.join("repo");
+    repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+    map_folder(&config, &work, "local/work");
+    std::fs::create_dir_all(repo.join(".yadgar")).unwrap();
+    std::fs::write(repo.join(".yadgar/project-id"), "x/../local/x\n").unwrap();
+
+    assert!(
+        matches!(resolve(&repo, &config), Resolution::Refused(_)),
+        "{:?}",
+        resolve(&repo, &config)
+    );
+    assert_eq!(derive(&repo, &config), None);
+    assert_eq!(engine_key(&repo), None);
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// Ownership is read before access: a foreign `.yadgar` that cannot be
+/// entered is skipped, not reported as unreadable.
+#[cfg(unix)]
+#[test]
+fn a_foreign_marker_directory_that_cannot_be_entered_is_skipped() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = crate::testserver::scratch_dir("project-foreign-eacces");
+    let folder = root.join("notes");
+    std::fs::create_dir_all(folder.join(".yadgar")).unwrap();
+    std::fs::write(folder.join(".yadgar/project-id"), "owner/repo\n").unwrap();
+    std::fs::set_permissions(
+        folder.join(".yadgar"),
+        std::fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
+    let me = effective_uid().expect("this process's uid");
+
+    let foreign = marker_as(&folder, Some(me.wrapping_add(1)));
+    let own = marker_as(&folder, Some(me));
+
+    std::fs::set_permissions(
+        folder.join(".yadgar"),
+        std::fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    assert_eq!(foreign, Marker::Absent);
+    assert!(matches!(own, Marker::Unreadable(_)), "{own:?}");
+    std::fs::remove_dir_all(&root).ok();
+}

@@ -96,7 +96,7 @@ pub(in crate::project) fn plan(
         }
         // NEVER THE FOLDER NAME IN ITS PLACE: a third-party checkout must not
         // join a local project by what its folder is called.
-        Named::Refused { from, key, why } => {
+        Named::Refused { from, key, why, .. } => {
             return Err(ProjectError::Refused(format!(
                 "{from} here names `{}`, which names no project: {why}. The folder \
                  name is not used in its place",

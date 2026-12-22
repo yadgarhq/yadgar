@@ -635,3 +635,51 @@ fn a_plan_is_decided_without_the_gateway() {
         }
     );
 }
+
+/// SECURITY: a name from an origin is never sent as `kind: "local"`. An
+/// origin under `local/` names nothing, so the checkout is a plain folder
+/// and its own folder name is created.
+#[tokio::test]
+async fn an_origin_under_local_is_never_sent_as_a_local_create() {
+    let f = Fixture::new("cli-create-origin-local");
+    let repo = f.root.join("checkout");
+    crate::project::tests::repo_with_origin(&repo, "git@sentinel-forge:local/notes.git");
+    let (addr, served) =
+        crate::testserver::answer_once("200 OK", row("local/checkout", "local", "active", false))
+            .await;
+
+    f.run(&repo, &args(), &mut Scripted::none(), Some(addr))
+        .await
+        .0
+        .unwrap();
+
+    let body = body_of(&served.await.unwrap());
+    assert_eq!(
+        body,
+        serde_json::json!({"kind": "local", "name": "local/checkout"})
+    );
+}
+
+#[test]
+fn only_a_project_id_file_can_name_a_local_repository_create() {
+    let f = Fixture::new("cli-plan-marker-local");
+    let repo = f.folder("repo");
+    std::fs::create_dir_all(repo.join(".yadgar")).unwrap();
+    std::fs::write(repo.join(".yadgar/project-id"), "local/notes\n").unwrap();
+    let plan = create::plan(
+        &args(),
+        &f.place(&repo),
+        &f.config_dir,
+        &mut Scripted::none(),
+        &mut Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        plan,
+        Plan::Repo {
+            name: "local/notes".into(),
+            kind: create::Kind::Local,
+            display_name: None,
+        }
+    );
+}

@@ -144,8 +144,28 @@ fn source(cwd: &Path) -> Option<Source> {
     match marker(cwd) {
         Marker::Found(id) if !id.is_empty() => Some(Source::File(id)),
         Marker::Unreadable(path) => Some(Source::Unreadable(path)),
-        Marker::Found(_) | Marker::Absent => canonical_origin(cwd).map(Source::Origin),
+        Marker::Found(_) | Marker::Absent => origin_key(cwd).map(Source::Origin),
     }
+}
+
+/// [`canonical_origin`], unless it starts `local/`.
+///
+/// **AN ORIGIN UNDER `local/` NAMES NO PROJECT.** `local/<x>` is the caller's
+/// own local project, so a cloned repository whose origin owner is `local`
+/// (`git@host:local/notes.git`), which someone else controls, would route the
+/// session's reads and writes into it. Resolution falls through as if there
+/// were no origin, and the warning names the origin.
+pub(crate) fn origin_key(cwd: &Path) -> Option<String> {
+    let key = canonical_origin(cwd)?;
+    if key.starts_with("local/") {
+        tracing::warn!(
+            "the `origin` remote of {} reduces to `{key}`, which would name your own \
+             local project; it names no project here",
+            cwd.display()
+        );
+        return None;
+    }
+    Some(key)
 }
 
 /// The canonical form of *cwd*'s `origin` remote — `<owner>/<repo>`, host

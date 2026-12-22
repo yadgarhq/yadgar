@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use super::gateway::{self, Row};
 use super::{load_map, same_name, Conn, Place, ProjectError};
 use crate::printable::printable;
-use crate::project::{canonical, canonical_origin, map, marker, Marker};
+use crate::project::{canonical, map, marker, origin_key, Marker};
 
 /// The flags of `create`.
 pub(in crate::project) struct Args {
@@ -30,6 +30,7 @@ pub(in crate::project) enum Plan {
     /// A repository: its marker or origin name, never mapped.
     Repo {
         name: String,
+        kind: Kind,
         display_name: Option<String>,
     },
     /// A plain folder: `local/<segment>`, mapped after the create.
@@ -42,6 +43,14 @@ pub(in crate::project) enum Plan {
         /// Whether a line on this machine named *name* before.
         mapped_before: bool,
     },
+}
+
+/// The kind a repository create sends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::project) enum Kind {
+    Private,
+    /// Only from a hand-written `.yadgar/project-id` naming `local/...`.
+    Local,
 }
 
 /// The clash question, asked only when stdin is a terminal (OQ10).
@@ -85,17 +94,26 @@ pub(in crate::project) fn plan(
                 printable(&path.display().to_string())
             )))
         }
-        Marker::Found(id) if !id.is_empty() => Some(id),
-        Marker::Found(_) | Marker::Absent => canonical_origin(&place.cwd),
+        Marker::Found(id) if !id.is_empty() => {
+            let kind = if id.starts_with("local/") {
+                Kind::Local
+            } else {
+                Kind::Private
+            };
+            Some((id, kind))
+        }
+        Marker::Found(_) | Marker::Absent => {
+            origin_key(&place.cwd).map(|origin| (origin, Kind::Private))
+        }
     };
     match named {
-        Some(name) => repo(args, name),
+        Some((name, kind)) => repo(args, name, kind),
         None => folder(args, place, &map, prompt, err),
     }
 }
 
 /// A repository's plan: the name is deduced, and `--name` is refused (OQ8).
-fn repo(args: &Args, name: String) -> Result<Plan, ProjectError> {
+fn repo(args: &Args, name: String, kind: Kind) -> Result<Plan, ProjectError> {
     if args.name.is_some() {
         return Err(ProjectError::Refused(format!(
             "this is a repository, and its project is `{}`; `--name` is refused here. To \
@@ -106,6 +124,7 @@ fn repo(args: &Args, name: String) -> Result<Plan, ProjectError> {
     }
     Ok(Plan::Repo {
         name,
+        kind,
         display_name: args.display_name.clone(),
     })
 }
@@ -315,11 +334,16 @@ pub(in crate::project) async fn send(
     err: &mut dyn std::io::Write,
 ) -> Result<(), ProjectError> {
     match plan {
-        Plan::Repo { name, display_name } => {
-            let kind = if name.starts_with("local/") {
-                "local"
-            } else {
-                "private"
+        Plan::Repo {
+            name,
+            kind,
+            display_name,
+        } => {
+            // `local` ONLY FROM A HAND-WRITTEN MARKER: a name from an origin
+            // is never sent as the caller's own local project.
+            let kind = match kind {
+                Kind::Local => "local",
+                Kind::Private => "private",
             };
             let row = match gateway::post(conn, "project/create", &body(kind, name, display_name))
                 .await

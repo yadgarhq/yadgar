@@ -467,12 +467,21 @@ fn an_unmapped_plain_folder_prints_the_create_line_and_makes_no_call() {
 /// No login either: the same one line. The project is resolved first.
 #[test]
 fn an_unmapped_plain_folder_prints_the_create_line_when_not_logged_in() {
+    // A scratch config dir and env: a plain folder reads the map, and the
+    // real one must never be read.
     let dir = crate::testserver::scratch_dir("session-start-no-project-no-login");
-    let text = context_text(
+    let env = crate::harness::Env {
+        home: Some(dir.join("home")),
+        state_home: Some(dir.join("state")),
+        ..crate::harness::Env::default()
+    };
+    let text = context_text_in(
         Ok(payload_for(&dir)),
         Err(ConfigError::Missing),
         None,
         DEADLINE,
+        &env,
+        &dir.join("config"),
     );
     assert_eq!(text.as_deref(), Some(render::FOLDER_HINT));
     std::fs::remove_dir_all(&dir).ok();

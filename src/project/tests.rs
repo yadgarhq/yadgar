@@ -661,3 +661,24 @@ fn the_engine_key_is_the_marker_else_the_origin() {
     assert_eq!(engine_key(&bare), None);
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// SECURITY: an origin whose owner is `local` would name the caller's own
+/// `local/<x>` project, so a cloned repository someone else controls could
+/// route the session into it. Such an origin names no project; resolution
+/// falls through to the map as if there were no origin.
+#[test]
+fn an_origin_under_local_names_no_project_and_falls_through_to_the_map() {
+    let root = crate::testserver::scratch_dir("project-origin-local");
+    let config = root.join("config");
+    let work = root.join("work");
+    let repo = work.join("checkout");
+    repo_with_origin(&repo, "git@sentinel-forge:Local/Notes.git");
+
+    assert_eq!(resolve(&repo, &config), Resolution::Unmapped);
+    assert_eq!(derive(&repo, &config), None);
+    assert_eq!(engine_key(&repo), None);
+
+    map_folder(&config, &work, "local/work");
+    assert_eq!(derive(&repo, &config).as_deref(), Some("local/work"));
+    std::fs::remove_dir_all(&root).ok();
+}

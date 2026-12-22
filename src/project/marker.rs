@@ -84,6 +84,22 @@ pub(crate) fn marker_as(start: &Path, me: Option<u32>) -> Marker {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             other => other,
         };
+        // THE UID IS UNKNOWN (the probe failed): a present marker fails
+        // closed, as an unreadable one does. It is never skipped, so the walk
+        // cannot reach an ancestor's marker or the origin instead.
+        if cfg!(unix) && me.is_none() {
+            match std::fs::symlink_metadata(&candidate) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                _ => {
+                    tracing::warn!(
+                        "{} is not used: this process's uid could not be found, so its \
+                         owner cannot be checked",
+                        candidate.display()
+                    );
+                    return Marker::Unreadable(candidate);
+                }
+            }
+        }
         if let Some(owner) = foreign(dir_meta.as_ref().ok(), me) {
             skipped(&marker_dir, owner);
             continue;
@@ -155,7 +171,9 @@ fn read_marker(start: &Path, dir: &Path, candidate: PathBuf) -> Marker {
 /// This process's effective uid, read from a probe file it creates in the
 /// temporary directory: `libc::geteuid` is `unsafe`, and `unsafe_code` is
 /// forbidden (as in `config::private::check_owner`). Read once. `None` when
-/// the probe cannot be made; [`marker`] then skips every marker.
+/// the probe cannot be made; [`marker`] then reports a present marker as
+/// unreadable (fails closed). Neither `rustix` nor an `unsafe` `geteuid` is
+/// used: no new dependency, and `unsafe_code` stays forbidden.
 #[cfg(unix)]
 pub(crate) fn effective_uid() -> Option<u32> {
     use std::os::unix::fs::MetadataExt;

@@ -863,8 +863,6 @@ fn a_marker_another_user_owns_is_skipped() {
         Marker::Found("owner/repo".into())
     );
     assert_eq!(marker_as(&folder, Some(me.wrapping_add(1))), Marker::Absent);
-    // An unknown uid fails closed.
-    assert_eq!(marker_as(&folder, None), Marker::Absent);
     std::fs::remove_dir_all(&root).ok();
 }
 
@@ -947,5 +945,25 @@ fn a_foreign_marker_directory_that_cannot_be_entered_is_skipped() {
     .unwrap();
     assert_eq!(foreign, Marker::Absent);
     assert!(matches!(own, Marker::Unreadable(_)), "{own:?}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// The uid probe failed: a present marker fails closed, as an unreadable one
+/// does. No project is named and the walk does not reach the origin.
+#[cfg(unix)]
+#[test]
+fn an_unknown_uid_makes_a_present_marker_unreadable() {
+    let root = crate::testserver::scratch_dir("project-uid-unknown");
+    let repo = root.join("repo");
+    repo_with_origin(&repo, "git@sentinel-forge:Owner/Repo.git");
+    std::fs::create_dir_all(repo.join(".yadgar")).unwrap();
+    std::fs::write(repo.join(".yadgar/project-id"), "owner/other\n").unwrap();
+    let file = canonical(&repo).join(".yadgar").join("project-id");
+
+    assert_eq!(marker_as(&repo, None), Marker::Unreadable(file));
+    // With no marker, an unknown uid changes nothing.
+    let bare = root.join("bare");
+    std::fs::create_dir_all(&bare).unwrap();
+    assert_eq!(marker_as(&bare, None), Marker::Absent);
     std::fs::remove_dir_all(&root).ok();
 }

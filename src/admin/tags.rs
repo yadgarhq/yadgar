@@ -45,11 +45,14 @@ impl StatusFilter {
 /// The four tag curation verbs, flattened into `admin`.
 #[derive(Subcommand)]
 pub enum TagCommand {
-    /// List tags, one row each: name, status, usage count, id (tab-separated).
+    /// List tags, one row each: name, status, usage count, version, id (tab-separated).
     ///
     /// Calls `/admin/list-tags` with YOUR credential, following every page, so
     /// you must be an administrator. Without `--status` every status is listed.
     /// Each row's id and version are what the other tag verbs take.
+    ///
+    /// Pages print as they arrive. A later page that fails leaves the rows
+    /// already printed on stdout and exits non-zero (1).
     ListTags {
         /// Only tags of this status.
         #[arg(long, value_enum, ignore_case = true)]
@@ -112,6 +115,9 @@ struct Row {
     status: String,
     #[serde(default)]
     usage_count: u64,
+    /// What `--expect-version` takes (ADR-1804).
+    #[serde(default)]
+    version: u64,
 }
 
 /// What a curation verb answered: `{"meta": {"id", "version"}}`.
@@ -156,13 +162,34 @@ pub(super) async fn run(
     }
 }
 
+/// The id, trimmed, and proven canonical (`yadgar:tag:<lowercase uuidv7>`),
+/// as `canonical_user_id` does for a user: nothing is sent for any other form.
 fn tag_id(raw: &str) -> Result<String, AdminError> {
     let id = raw.trim();
     if id.is_empty() {
         return Err(AdminError::EmptyTagId);
     }
-    Ok(id.to_string())
+    let canonical = id
+        .strip_prefix("yadgar:tag:")
+        .and_then(|rest| uuid::Uuid::parse_str(rest).ok().map(|u| (rest, u)))
+        .is_some_and(|(rest, u)| {
+            u.get_version_num() == 7
+                && u.get_variant() == uuid::Variant::RFC4122
+                && u.hyphenated().to_string() == rest
+        });
+    if canonical {
+        Ok(id.to_string())
+    } else {
+        Err(AdminError::NotCanonicalTagId)
+    }
 }
+
+/// Most pages `list-tags` follows (ADR-1804). A gateway that sends a fresh
+/// token forever must not hold a terminal for ever.
+#[cfg(not(test))]
+const MAX_PAGES: usize = 10_000;
+#[cfg(test)]
+const MAX_PAGES: usize = 5;
 
 /// The strict body the gateway accepts, with a FRESH idempotency key: one per
 /// invocation, so a repeated command is a new change and a stale version
@@ -188,6 +215,7 @@ async fn list(
     const ROUTE: &str = "list-tags";
     let mut seen = HashSet::new();
     let mut token = String::new();
+    let mut pages = 0usize;
     loop {
         let mut body = serde_json::json!({});
         if let Some(status) = status {
@@ -206,10 +234,11 @@ async fn list(
         for row in &page.tags {
             writeln!(
                 stdout,
-                "{}\t{}\t{}\t{}",
+                "{}\t{}\t{}\t{}\t{}",
                 printable(&row.name),
                 printable(&row.status),
                 row.usage_count,
+                printable(&row.version.to_string()),
                 printable(&row.id),
             )?;
         }
@@ -220,6 +249,10 @@ async fn list(
             return Err(AdminError::RepeatedPageToken);
         }
         token = page.next_page_token;
+        pages += 1;
+        if pages >= MAX_PAGES {
+            return Err(AdminError::TooManyPages(MAX_PAGES));
+        }
     }
 }
 

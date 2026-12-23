@@ -61,7 +61,7 @@ const META: &str =
 // ---- criterion 1: list-tags -------------------------------------------
 
 const ONE_PAGE: &str = r#"{"tags":[
- {"id":"yadgar:tag:0192f3c1-8a4e-7c2d-9b11-5f0e7a3d84c6","name":"new-thing","status":"PROPOSED","version":3,"usage_count":3,"is_prefix":false,"is_reserved":false}
+ {"id":"yadgar:tag:0192f3c1-8a4e-7c2d-9b11-5f0e7a3d84c6","name":"new-thing","status":"PROPOSED","version":7,"usage_count":3,"is_prefix":false,"is_reserved":false}
 ],"next_page_token":""}"#;
 
 #[tokio::test]
@@ -81,7 +81,7 @@ async fn list_tags_posts_the_upper_cased_status_and_prints_name_status_count_id(
         body_of(&r.sent[0]),
         serde_json::json!({ "status": "PROPOSED" })
     );
-    assert_eq!(r.out, format!("new-thing\tPROPOSED\t3\t{TAG}\n"));
+    assert_eq!(r.out, format!("new-thing\tPROPOSED\t3\t7\t{TAG}\n"));
 }
 
 #[tokio::test]
@@ -98,17 +98,17 @@ async fn list_tags_follows_next_page_token_until_it_is_empty() {
         vec![
             (
                 "200 OK",
-                r#"{"tags":[{"id":"i1","name":"a","status":"PROPOSED","usage_count":1}],"next_page_token":"p2"}"#,
+                r#"{"tags":[{"id":"i1","name":"a","status":"PROPOSED","usage_count":1,"version":1}],"next_page_token":"p2"}"#,
             ),
             (
                 "200 OK",
-                r#"{"tags":[{"id":"i2","name":"b","status":"PROPOSED","usage_count":2}],"next_page_token":""}"#,
+                r#"{"tags":[{"id":"i2","name":"b","status":"PROPOSED","usage_count":2,"version":2}],"next_page_token":""}"#,
             ),
         ],
     )
     .await;
     assert!(r.result.is_ok(), "{:?}", r.result);
-    assert_eq!(r.out, "a\tPROPOSED\t1\ti1\nb\tPROPOSED\t2\ti2\n");
+    assert_eq!(r.out, "a\tPROPOSED\t1\t1\ti1\nb\tPROPOSED\t2\t2\ti2\n");
     assert_eq!(
         body_of(&r.sent[1]),
         serde_json::json!({ "status": "PROPOSED", "page_token": "p2" })
@@ -373,6 +373,84 @@ async fn an_empty_id_is_refused_before_anything_is_sent() {
     .await;
     assert!(
         matches!(r.result, Err(AdminError::EmptyTagId)),
+        "{:?}",
+        r.result
+    );
+    assert!(r.sent.is_empty());
+}
+
+#[tokio::test]
+async fn list_tags_stops_after_the_page_cap_when_every_token_is_fresh() {
+    let pages: Vec<(&'static str, &'static str)> = ["a", "b", "c", "d", "e", "f"]
+        .iter()
+        .map(|t| {
+            let body: &'static str =
+                Box::leak(format!(r#"{{"tags":[],"next_page_token":"{t}"}}"#).into_boxed_str());
+            ("200 OK", body)
+        })
+        .collect();
+    let r = run(&["list-tags"], pages).await;
+    assert!(
+        matches!(r.result, Err(AdminError::TooManyPages(_))),
+        "{:?}",
+        r.result
+    );
+    assert!(r.sent.len() <= 5, "{}", r.sent.len());
+}
+
+#[tokio::test]
+async fn a_later_page_that_fails_keeps_the_earlier_rows_and_errors() {
+    let r = run(
+        &["list-tags"],
+        vec![
+            (
+                "200 OK",
+                r#"{"tags":[{"id":"i1","name":"a","status":"PROPOSED","usage_count":1,"version":1}],"next_page_token":"p2"}"#,
+            ),
+            ("503 Service Unavailable", r#"{"error":"x"}"#),
+        ],
+    )
+    .await;
+    assert!(r.result.is_err());
+    assert_eq!(r.out, "a\tPROPOSED\t1\t1\ti1\n");
+}
+
+#[tokio::test]
+async fn a_malformed_tag_id_is_refused_before_anything_is_sent() {
+    let upper = TAG.to_uppercase().replace("YADGAR:TAG:", "yadgar:tag:");
+    let bad = [
+        "new-thing",
+        "yadgar:tag:not-a-uuid",
+        "yadgar:user:0192f3c1-8a4e-7c2d-9b11-5f0e7a3d84c6",
+        upper.as_str(),
+    ];
+    for id in bad {
+        let r = run(
+            &["promote-tag", id, "--expect-version", "3"],
+            vec![("200 OK", META)],
+        )
+        .await;
+        assert!(
+            matches!(r.result, Err(AdminError::NotCanonicalTagId)),
+            "{id}: {:?}",
+            r.result
+        );
+        assert!(r.sent.is_empty(), "{id}");
+    }
+    let r = run(
+        &[
+            "alias-tag",
+            TAG,
+            "--to",
+            "canonical-name",
+            "--expect-version",
+            "3",
+        ],
+        vec![("200 OK", META)],
+    )
+    .await;
+    assert!(
+        matches!(r.result, Err(AdminError::NotCanonicalTagId)),
         "{:?}",
         r.result
     );

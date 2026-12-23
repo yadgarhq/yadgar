@@ -115,6 +115,11 @@ pub enum AdminError {
     TagUnavailable,
     #[error("the tag id must not be empty")]
     EmptyTagId,
+    #[error("a tag id must look like yadgar:tag:<lowercase uuidv7>; nothing was sent")]
+    NotCanonicalTagId,
+    /// `list-tags` followed the page cap without reaching an empty token.
+    #[error("the gateway sent more than {0} pages; the listing is incomplete")]
+    TooManyPages(usize),
     #[error("--credential-id must not be empty")]
     EmptyCredentialId,
     /// The `token` is not in the alphabet the gateway issues (standard base64,

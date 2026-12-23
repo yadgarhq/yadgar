@@ -162,7 +162,7 @@ pub(super) async fn run(
     }
 }
 
-/// The id, trimmed, and proven canonical (`yadgar:tag:<lowercase uuidv7>`),
+/// The id, trimmed, and proven canonical (`yadgar:tag:<lowercase uuid>`, v7 for a minted tag, v5 for a reserved seed tag),
 /// as `canonical_user_id` does for a user: nothing is sent for any other form.
 fn tag_id(raw: &str) -> Result<String, AdminError> {
     let id = raw.trim();
@@ -173,7 +173,7 @@ fn tag_id(raw: &str) -> Result<String, AdminError> {
         .strip_prefix("yadgar:tag:")
         .and_then(|rest| uuid::Uuid::parse_str(rest).ok().map(|u| (rest, u)))
         .is_some_and(|(rest, u)| {
-            u.get_version_num() == 7
+            matches!(u.get_version_num(), 5 | 7)
                 && u.get_variant() == uuid::Variant::RFC4122
                 && u.hyphenated().to_string() == rest
         });

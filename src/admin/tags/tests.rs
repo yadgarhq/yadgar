@@ -456,3 +456,40 @@ async fn a_malformed_tag_id_is_refused_before_anything_is_sent() {
     );
     assert!(r.sent.is_empty());
 }
+
+/// A reserved seed tag's id, uuidv5 under tag-db's namespace (src/schema.rs).
+const SEED: &str = "yadgar:tag:adec7a3d-c61b-5cf3-8740-a5de7d98fcf0";
+
+#[tokio::test]
+async fn a_v5_seed_id_is_accepted_for_the_id_and_for_to() {
+    let r = run(
+        &["promote-tag", SEED, "--expect-version", "1"],
+        vec![("200 OK", META)],
+    )
+    .await;
+    assert!(r.result.is_ok(), "{:?}", r.result);
+    assert_eq!(body_of(&r.sent[0])["id"], SEED);
+    let r = run(
+        &["alias-tag", TAG, "--to", SEED, "--expect-version", "1"],
+        vec![("200 OK", META)],
+    )
+    .await;
+    assert!(r.result.is_ok(), "{:?}", r.result);
+    assert_eq!(body_of(&r.sent[0])["canonical_urn"], SEED);
+}
+
+#[tokio::test]
+async fn a_v4_id_is_still_refused() {
+    let v4 = "yadgar:tag:9b2e7c1a-4d3f-4a8b-8c5d-1e2f3a4b5c6d";
+    let r = run(
+        &["retire-tag", v4, "--expect-version", "1"],
+        vec![("200 OK", META)],
+    )
+    .await;
+    assert!(
+        matches!(r.result, Err(AdminError::NotCanonicalTagId)),
+        "{:?}",
+        r.result
+    );
+    assert!(r.sent.is_empty());
+}

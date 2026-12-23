@@ -146,7 +146,7 @@ fn refusal(status: reqwest::StatusCode, body: &str) -> AdminError {
 
 /// `POST <gateway>admin/<route>` as the caller, with *body* and nothing else:
 /// both routes reject unknown keys.
-async fn post(
+pub(super) async fn post(
     client: &reqwest::Client,
     gateway: &Gateway<'_>,
     route: &str,

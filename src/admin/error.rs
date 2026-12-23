@@ -91,6 +91,30 @@ pub enum AdminError {
     /// would loop forever.
     #[error("the gateway repeated a page token; the listing is incomplete")]
     RepeatedPageToken,
+    /// 403 from a tag route: not an administrator, or the bootstrap token.
+    #[error(
+        "the gateway refused this: {0} (the caller is not an administrator, or holds the \
+         bootstrap token)"
+    )]
+    TagForbidden(String),
+    /// 409 `VERSION_MISMATCH` from a tag curation verb (ADR-1645).
+    #[error(
+        "VERSION_MISMATCH: the version is stale ({0}); re-read the tag with `yaadgaar \
+         admin list-tags` and retry with its current version"
+    )]
+    TagVersionStale(String),
+    /// 404 `UNKNOWN_TAG` from a tag curation verb (ADR-1645).
+    #[error("UNKNOWN_TAG: the id or the alias target is unknown ({0})")]
+    UnknownTag(String),
+    /// 503 from a tag curation verb: every other refusal of `tag` is opaque
+    /// (ADR-0927), as is an unreachable `tag`.
+    #[error(
+        "the change was refused or `tag` is unavailable; re-read the tag with `yaadgaar \
+         admin list-tags` before retrying"
+    )]
+    TagUnavailable,
+    #[error("the tag id must not be empty")]
+    EmptyTagId,
     #[error("--credential-id must not be empty")]
     EmptyCredentialId,
     /// The `token` is not in the alphabet the gateway issues (standard base64,

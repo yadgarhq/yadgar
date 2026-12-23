@@ -20,8 +20,10 @@ use crate::config::Config;
 
 mod credentials;
 mod error;
+mod tags;
 
 pub use error::AdminError;
+pub use tags::TagCommand;
 
 #[derive(Subcommand)]
 pub enum AdminCommand {
@@ -102,6 +104,9 @@ pub enum AdminCommand {
         #[arg(long = "credential-id")]
         credential_id: String,
     },
+
+    #[command(flatten)]
+    Tags(TagCommand),
 }
 
 /// What `/admin/issue-enrolment` answered.
@@ -280,6 +285,7 @@ async fn dispatch(
             let user_id = canonical_user_id(&user_id)?;
             credentials::revoke(client, gateway, &user_id, &credential_id, stdout).await
         }
+        AdminCommand::Tags(command) => tags::run(command, client, gateway, stdout).await,
     }
 }
 

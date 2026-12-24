@@ -13,21 +13,31 @@ use super::*;
 /// **IT PINS `assets/rules.md` TO A HAND-COPIED LIST, NOT TO THE LIVE
 /// GATEWAY.** Nothing here can see what a deployment serves; a gateway that
 /// renames a tool leaves this green. The rules therefore point the agent at
-/// the `tools/list` descriptions as the authority and name these six as
+/// the `tools/list` descriptions as the authority and name these eleven as
 /// the current set.
 ///
-/// Source: `yadgarhq/gateway` `src/tools.rs` `SERVED` at `2b970b7`, and the
+/// The list mirrors `yadgarhq/gateway` `src/tools.rs` `SERVED` at v0.19.0 (11
+/// names, in that order): the five task tools, `list_projects`, and the five
+/// memory tools of memory stage M6.
+///
+/// Earlier source: `yadgarhq/gateway` `src/tools.rs` `SERVED` at `2b970b7`, and the
 /// `tools/list` measured on a VM against chart v0.24.17 on 2026-10-17
 /// (ledger 1543), which returned exactly these five; gateway v0.16.41 added
 /// `create_project` and v0.17.0 removed it again (ADR-1784 R4: only the
 /// `yaadgaar project create` command creates a project). When the gateway
 /// grows a tool, this list and `assets/rules.md` change together.
-const GATEWAY_TOOLS: [&str; 5] = [
+const GATEWAY_TOOLS: [&str; 11] = [
     "create_task",
     "read_task",
     "find_tasks",
     "edit_task",
     "transition_task",
+    "list_projects",
+    "create_memory",
+    "read_memory",
+    "find_memories",
+    "edit_memory",
+    "remove_memory",
 ];
 
 /// Every `backticked` span in *text*.
@@ -330,7 +340,7 @@ fn the_rules_teach_edit_task_patch_mode() {
         "`PATCH_NEW_SHA256_MISMATCH`",
         "`transition_task` can also return `VERSION_MISMATCH`",
         "`unspecified` means the prior status is unknown",
-        "This section describes gateway version 0.17.0.",
+        "This file describes gateway version 0.19.0.",
     ] {
         assert!(body.contains(needle), "the rules never say: {needle}");
     }
@@ -338,6 +348,7 @@ fn the_rules_teach_edit_task_patch_mode() {
         "gateway version 0.12.27",
         "gateway version 0.15.2",
         "gateway version 0.16.41",
+        "gateway version 0.17.0",
     ] {
         assert!(!body.contains(old), "the rules still describe {old}");
     }
@@ -388,4 +399,117 @@ fn the_rules_do_not_promise_a_retry_key_on_edit_or_transition() {
         body.contains("a retry is a new request, not a replay"),
         "the rules do not say a retry is a new request"
     );
+}
+
+#[test]
+fn the_rules_name_each_memory_tool_once() {
+    // Memory stage M7: each memory tool is named once, in backticks.
+    let spans = backticked(RULES_BODY);
+    for tool in [
+        "create_memory",
+        "read_memory",
+        "find_memories",
+        "edit_memory",
+        "remove_memory",
+    ] {
+        let n = spans.iter().filter(|s| **s == tool).count();
+        assert_eq!(n, 1, "`{tool}` appears {n} times in backticks, not once");
+    }
+}
+
+#[test]
+fn the_rules_name_no_memorize_or_forget_tool() {
+    // ADR-1640: `memorize` and `forget` are user words, not tool names.
+    let spans = backticked(RULES_BODY);
+    for name in ["memorize", "forget", "remember", "record"] {
+        assert!(!spans.contains(&name), "the rules name a `{name}` tool");
+    }
+}
+
+#[test]
+fn the_rules_carry_the_capture_routing_text() {
+    // ADR-1640: until block B7 delivers the SYSTEM block, these rules say
+    // where "memorize", "remember", "record" and "forget" content goes.
+    let body = folded();
+    for needle in [
+        "\"memorize\", \"remember\", \"record\" and \"forget\"",
+        "a durable decision goes to the ADR tool create_adr",
+        "structure, conventions and how a mechanism works go to the wiki tools",
+        "a working fact or gotcha goes to `create_memory`",
+        "a reusable dispatch prompt goes to the agent-prompt tools",
+        "deferred work goes to `create_task`",
+        "forget goes to the matching remove tool",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
+}
+
+#[test]
+fn the_rules_say_a_new_tag_is_proposed_and_personal_memory_is_private() {
+    // ADR-1639: a new tag name becomes a PROPOSED tag that administrators
+    // see; they never see the memory. ADR-1672: mark personal memories PRIVATE.
+    let body = folded();
+    for needle in [
+        "new tag name on a PRIVATE or TEAM memory becomes a PROPOSED tag that administrators see",
+        "never see the memory",
+        "Mark personal or preference memories PRIVATE",
+        "Pass `visibility: \"private\"` when you create the memory; an edit cannot change it",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
+}
+
+#[test]
+fn the_rules_say_what_find_memories_does_and_what_the_memory_tools_need() {
+    // `find_memories` lists, it does not search, and its rows carry no content.
+    // `edit_memory` and `remove_memory` need `expect_version`; remove is
+    // owner-only and soft. Secret refusals store nothing.
+    let body = folded();
+    for needle in [
+        "`find_memories` lists the memories you can see, oldest first, one page at a time.",
+        "It takes only `page_size` and `page_token`.",
+        "Rows carry no content: read a memory by id for its content.",
+        "`edit_memory` changes a memory. It needs `expect_version`.",
+        "`remove_memory` removes a memory. It needs `expect_version`.",
+        "Only the owner can remove a memory, and the removal is soft.",
+        "`SECRET_DETECTED`",
+        "`SECRET_SCAN_INCOMPLETE`",
+        "Nothing is stored.",
+        "Do not resend the same call.",
+        "The memory edit and remove tools return it too.",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
+    assert!(!body.contains("`find_memories` searches"));
+}
+
+#[test]
+fn every_backticked_tool_shaped_name_is_a_served_tool() {
+    // Any span that starts with a tool verb must be served, whatever words it
+    // holds: `create_adr`, `save_agent_prompt` and `search_memories` are not.
+    for span in backticked(RULES_BODY) {
+        let verb = [
+            "create",
+            "read",
+            "find",
+            "edit",
+            "remove",
+            "list",
+            "transition",
+            "save",
+            "search",
+            "get",
+            "update",
+            "delete",
+            "add",
+        ]
+        .iter()
+        .any(|v| span.starts_with(&format!("{v}_")));
+        if verb {
+            assert!(
+                GATEWAY_TOOLS.contains(&span),
+                "the rules name `{span}`, which the gateway does not serve"
+            );
+        }
+    }
 }

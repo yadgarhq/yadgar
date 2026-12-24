@@ -1,4 +1,4 @@
-# Yaadgaar task ledger
+# Yaadgaar task ledger and memory
 
 <!--
   This file is written by `yaadgaar install` and REPLACED WHOLE on every run.
@@ -8,7 +8,7 @@
 -->
 
 The `yaadgaar` MCP server is available in this session. Its tools appear as
-`mcp__yaadgaar__*`. It holds this project's task list on the yadgarhq gateway.
+`mcp__yaadgaar__*`. It holds this project's task list and memories on the yadgarhq gateway.
 Use it to record work that the next session must be able to find.
 
 **Up to three task systems can be live in one session. They are separate.**
@@ -53,8 +53,9 @@ in a plain folder, `local/<folder name>`; a repeat returns the same project.
 No tool creates a project, so a project is never created automatically.
 
 **The tools.** The descriptions and argument schemas in the server's tool list
-are the authority; read them. Today the tools are task tools, named here
-without the `mcp__yaadgaar__` prefix:
+are the authority; read them. Today the tools are task tools, one project
+tool and memory tools, named here without the `mcp__yaadgaar__` prefix. The
+task tools come first:
 
 - `find_tasks` lists the project's tasks, oldest first (by `id`, a UUIDv7),
   one page at a time. To get only some statuses, pass `statuses`, for example
@@ -101,16 +102,19 @@ without the `mcp__yaadgaar__` prefix:
 - `read_task`, `edit_task` and `transition_task` each take either the `id` or
   the `number` of the task, never both. A `number` is the task's number in the
   caller's own project.
-
-This section describes gateway version 0.17.0. A newer gateway can serve
-more; its tool list is the authority.
+- `list_projects` lists the projects the caller can use.
 
 **When a call is refused, read the message.** A refusal a program can act on
 starts with a reason token and a colon: `VERSION_MISMATCH`,
 `PATCH_COUNT_MISMATCH`, `PATCH_RESULT_TOO_LARGE`, `BODY_SHA256_MISMATCH` or
-`PATCH_NEW_SHA256_MISMATCH`. On `VERSION_MISMATCH` the task's version changed
-after you read it: read the task again and retry once with the new version.
-`transition_task` can also return `VERSION_MISMATCH`, as `edit_task` does.
+`PATCH_NEW_SHA256_MISMATCH`. On `VERSION_MISMATCH` the version of the task or
+memory changed after you read it: read it again and retry once with the new
+version.
+`transition_task` can also return `VERSION_MISMATCH`, as `edit_task` does. The
+memory edit and remove tools return it too.
+A memory call that carries a secret is refused with `SECRET_DETECTED`, or with
+`SECRET_SCAN_INCOMPLETE` when the scan cannot finish. Nothing is stored. Take the
+secret out of the call, or tell the person. Do not resend the same call.
 For any other refusal — a move the task's status does not allow, an edit with
 neither a title nor a body, a status that does not exist — do not retry the
 same call. Fix the request, or tell the person.
@@ -118,3 +122,40 @@ same call. Fix the request, or tell the person.
 **Keep the list true.** File a task for work you find but do not do now. Move a
 task when its state changes, not at the end of the session. A task that nobody
 files or advances is invisible to the next session.
+
+**The memory tools.** They hold working facts and gotchas that a later session
+needs. Each tool has one job:
+
+- `read_memory` reads one memory by id, or many.
+- `find_memories` lists the memories you can see, oldest first, one page at a
+  time. It takes only `page_size` and `page_token`. Rows carry no content: read
+  a memory by id for its content.
+- `edit_memory` changes a memory. It needs `expect_version`.
+- `remove_memory` removes a memory. It needs `expect_version`. Only the owner
+  can remove a memory, and the removal is soft.
+- The tool that stores a new memory is named in the capture-routing list below.
+
+These names are the only memory tools. There is no tool named after the words
+"memorize" or "forget".
+
+**Capture routing.** The words "memorize", "remember", "record" and "forget"
+mean "put this where it belongs". Pick the destination by the kind of content:
+
+- a durable decision goes to the ADR tool create_adr;
+- structure, conventions and how a mechanism works go to the wiki tools;
+- a working fact or gotcha goes to `create_memory`;
+- a reusable dispatch prompt goes to the agent-prompt tools;
+- deferred work goes to `create_task`;
+- forget goes to the matching remove tool, for example the one for
+  memories above.
+
+A tool that the gateway does not serve yet is named here in words, not in
+backticks. Use it only when `tools/list` shows it.
+
+**Tags and privacy.** A new tag name on a PRIVATE or TEAM memory becomes a
+PROPOSED tag that administrators see. They never see the memory. Mark personal
+or preference memories PRIVATE. Pass `visibility: "private"` when you create the
+memory; an edit cannot change it.
+
+This file describes gateway version 0.19.0. A newer gateway can serve more; its
+tool list is the authority.

@@ -197,7 +197,8 @@ rcgen = { version = "0.14.10", default-features = false, features = [
 # THE SERVER SIDE OF THAT SAME TLS CONNECTION. Default features already
 # resolve to `aws_lc_rs` and `std` — the same backend `rcgen` above was
 # pinned to, and nothing here needs `ring` at all.
-rustls = "0.23"
+# Held below 0.23.48, which deprecates ring::default_provider (ADR-0846, yaadgaar 1193).
+rustls = ">=0.23.46, <0.23.48"
 # ONE REAL SOCKET, for the two properties no unit test can reach.
 #
 # The credential is attached inside the request builder, so the only way to

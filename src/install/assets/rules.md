@@ -138,6 +138,37 @@ needs. Each tool has one job:
 These names are the only memory tools. There is no tool named after the words
 "memorize" or "forget".
 
+**Queued writes and notices.** On a gateway with a queue, `create_memory`
+stores nothing before it answers. It answers
+`{"queued":true,"job_id","idempotency_key"}`: the job id and the key the write
+was queued under. The memory has no id yet. A gateway with no queue stores the
+memory first and answers with its id. The tool description says which one you
+have.
+
+A queued write that the module refuses, or gives up on, comes back later as a
+`notice` item on a later tool answer in the same project. Each notice is one
+text item appended to `content`, at most five per answer; a project-resolution
+note can follow them. The item reads
+`notice <reason>: <summary> (key <key>) — <detail>`. The answer's
+`_meta["io.yadgarhq/notices"]` lists the same notices with `id`, `reason`,
+`summary`, `detail`, `idempotency_key`, `stage`, `collapsed_count` and, when the
+module names a record, `target_urn`. The `idempotency_key` of a notice is the
+key of the write it names. The `reason` is a gRPC code name or `GAVE_UP`.
+`collapsed_count` is the number of refusals the notice stands for. Above 1, the
+notice names only the first write's key; the other folded writes are not named.
+
+A notice is shown once and is not repeated. If the answer is lost, the notice
+is lost. Act on it in the turn it appears. A notice can concern a write that
+another session of this install made, or, after a short window, any session of
+yours in this project: do not assume the write was yours.
+
+For a notice whose `reason` is `GAVE_UP`, send the same arguments again under
+the same key: if an earlier attempt was applied, the write replays and nothing
+is stored twice. For any other `reason`, nothing was stored: fix the content and
+create it again under a new key, or update the record `target_urn` names; if you
+cannot fix it, tell the person. Use the same key also to repeat a write whose
+answer you did not receive.
+
 **The block tools.** A block is a named piece of context, such as a standing
 instruction, that this client loads for you. Each tool has one job:
 
@@ -173,7 +204,8 @@ A tool that the gateway does not serve yet is named here in words, not in
 backticks. Use it only when `tools/list` shows it.
 
 **Tags and privacy.** A new tag name on a PRIVATE or TEAM memory becomes a
-PROPOSED tag that administrators see. They never see the memory. Mark personal
+PROPOSED tag that administrators see. They never see the memory. A queued create
+answers no tag status; an edit that writes tags answers each tag's status. Mark personal
 or preference memories PRIVATE. Pass `visibility: "private"` when you create the
 memory; an edit cannot change it.
 

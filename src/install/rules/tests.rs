@@ -456,11 +456,13 @@ fn the_rules_say_a_failed_queued_write_arrives_as_a_notice_item() {
     // the gateway attaches them (`http::call::notices`).
     let body = folded();
     for needle in [
-        "a `notice` item on any tool answer",
+        "a `notice` item on a later tool answer in the same project",
+        "Each notice is one text item appended to `content`, at most five per answer; a project-resolution note can follow them",
         "notice <reason>: <summary> (key <key>) \u{2014} <detail>",
         "`_meta[\"io.yadgarhq/notices\"]`",
         "`id`, `reason`, `summary`, `detail`, `idempotency_key`, `stage`, `collapsed_count`",
-        "`target_urn`",
+        "`collapsed_count` and, when the module names a record, `target_urn`",
+        "`collapsed_count` is the number of refusals the notice stands for. Above 1, the notice names only the first write's key; the other folded writes are not named",
         "The `idempotency_key` of a notice is the key of the write it names",
         "`GAVE_UP`",
     ] {
@@ -476,7 +478,8 @@ fn the_rules_say_a_notice_is_shown_once_and_may_be_from_another_session() {
     for needle in [
         "A notice is shown once and is not repeated",
         "Act on it in the turn it appears",
-        "another session of the same install",
+        "another session of this install made, or, after a short window, any session of yours in this project",
+        "do not assume the write was yours",
     ] {
         assert!(body.contains(needle), "the rules never say: {needle}");
     }
@@ -486,9 +489,9 @@ fn the_rules_say_a_notice_is_shown_once_and_may_be_from_another_session() {
 fn the_rules_say_to_act_on_a_notice_and_not_to_resubmit_under_the_same_key() {
     let body = folded();
     for needle in [
-        "Do not resubmit a refused write under the same key",
-        "under a new key",
-        "update the record that `target_urn` names",
+        "For a notice whose `reason` is `GAVE_UP`, send the same arguments again under the same key: if an earlier attempt was applied, the write replays and nothing is stored twice",
+        "For any other `reason`, nothing was stored: fix the content and create it again under a new key, or update the record `target_urn` names; if you cannot fix it, tell the person",
+        "Use the same key also to repeat a write whose answer you did not receive",
     ] {
         assert!(body.contains(needle), "the rules never say: {needle}");
     }
@@ -504,7 +507,7 @@ fn the_rules_do_not_say_a_queued_create_returns_a_tag_status() {
         "the rules do not say a queued create answers no tag status"
     );
     assert!(
-        body.contains("an edit answers each tag's status"),
+        body.contains("an edit that writes tags answers each tag's status"),
         "the rules do not say an edit answers each tag's status"
     );
     assert!(

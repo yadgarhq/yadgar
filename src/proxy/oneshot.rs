@@ -101,8 +101,9 @@ pub(crate) enum CallFault {
     Rejected(reqwest::StatusCode, Option<String>),
     /// An answer that is not a JSON-RPC result this caller can read.
     Malformed,
-    /// A JSON-RPC error: `error.message`.
-    Protocol(String),
+    /// A JSON-RPC error: `error.code` when it is an integer, and
+    /// `error.message`.
+    Protocol(Option<i64>, String),
     /// `result.isError`: `content[0].text`, or a stand-in when there is none.
     Refused(String),
 }
@@ -116,7 +117,8 @@ pub(crate) fn structured(outcome: Outcome) -> Result<Value, CallFault> {
     };
     let value: Value = serde_json::from_str(&body).map_err(|_| CallFault::Malformed)?;
     if let Some(message) = value.pointer("/error/message").and_then(Value::as_str) {
-        return Err(CallFault::Protocol(message.to_string()));
+        let code = value.pointer("/error/code").and_then(Value::as_i64);
+        return Err(CallFault::Protocol(code, message.to_string()));
     }
     let result = value.get("result").ok_or(CallFault::Malformed)?;
     if result.get("isError") == Some(&Value::Bool(true)) {

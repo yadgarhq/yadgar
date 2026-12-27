@@ -86,7 +86,7 @@ pub(super) async fn call(caller: &ToolCaller, tool: &str, args: Value) -> Result
             CallFault::Malformed => {
                 Fault::Unreachable(format!("the gateway's answer to {tool} was not read"))
             }
-            CallFault::Protocol(message) => {
+            CallFault::Protocol(_, message) => {
                 Fault::Unreachable(format!("the gateway refused {tool}: {message}"))
             }
             CallFault::Refused(text) => Fault::Refused(format!("{tool}: {text}")),

@@ -361,7 +361,7 @@ pub fn context_text_in(
             deadline.min(CLOSED_DEADLINE),
         )
     };
-    let listed = block_on_bounded(list(&caller, deadline));
+    let (listed, blocks) = blocks::read(&caller, deadline);
     // The registry record (yaadgaar #403), BEFORE the out-of-scope return so
     // an explicit "no such project" lands too. A fault is not an answer, and
     // writes nothing. Independent of the harness kill switch: it is the
@@ -397,6 +397,7 @@ pub fn context_text_in(
                 text.push('\n');
                 text.push_str(&line.text);
             }
+            blocks::append(&mut text, &blocks);
             Some(text)
         }
         Err(Failure::Unregistered) => None,
@@ -447,6 +448,9 @@ pub fn panicked(what: &str) -> String {
 #[path = "session_start/closed.rs"]
 mod closed;
 use closed::{closed, CLOSED_DEADLINE};
+
+#[path = "session_start/blocks.rs"]
+mod blocks;
 
 #[path = "session_start/render.rs"]
 mod render;

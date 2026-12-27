@@ -417,16 +417,100 @@ fn the_rules_do_not_promise_a_retry_key_on_edit_or_transition() {
 fn the_rules_name_each_memory_tool_once() {
     // Memory stage M7: each memory tool is named once, in backticks.
     let spans = backticked(RULES_BODY);
-    for tool in [
-        "create_memory",
-        "read_memory",
-        "find_memories",
-        "edit_memory",
-        "remove_memory",
+    // `create_memory` is named twice: in the capture-routing list and in the
+    // queued-writes paragraph (queue QU9).
+    for (tool, want) in [
+        ("create_memory", 2),
+        ("read_memory", 1),
+        ("find_memories", 1),
+        ("edit_memory", 1),
+        ("remove_memory", 1),
     ] {
         let n = spans.iter().filter(|s| **s == tool).count();
-        assert_eq!(n, 1, "`{tool}` appears {n} times in backticks, not once");
+        assert_eq!(
+            n, want,
+            "`{tool}` appears {n} times in backticks, not {want}"
+        );
     }
+}
+
+#[test]
+fn the_rules_say_create_memory_answers_queued_with_a_job_id_and_its_key() {
+    // Queue QU9: the gateway's queued create answers
+    // `{"queued":true,"job_id","idempotency_key"}` and assigns no id yet.
+    let body = folded();
+    for needle in [
+        "`create_memory` stores nothing before it answers",
+        "`{\"queued\":true,\"job_id\",\"idempotency_key\"}`",
+        "the job id and the key the write was queued under",
+        "The memory has no id yet",
+        "A gateway with no queue stores the memory first and answers with its id",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
+}
+
+#[test]
+fn the_rules_say_a_failed_queued_write_arrives_as_a_notice_item() {
+    // Queue QU9: the notice's text item and `_meta` array, field for field as
+    // the gateway attaches them (`http::call::notices`).
+    let body = folded();
+    for needle in [
+        "a `notice` item on any tool answer",
+        "notice <reason>: <summary> (key <key>) \u{2014} <detail>",
+        "`_meta[\"io.yadgarhq/notices\"]`",
+        "`id`, `reason`, `summary`, `detail`, `idempotency_key`, `stage`, `collapsed_count`",
+        "`target_urn`",
+        "The `idempotency_key` of a notice is the key of the write it names",
+        "`GAVE_UP`",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
+}
+
+#[test]
+fn the_rules_say_a_notice_is_shown_once_and_may_be_from_another_session() {
+    // ADR-1701 QQ4: delivered at most once. ADR-1703 QQ10: the install is the
+    // notice instance.
+    let body = folded();
+    for needle in [
+        "A notice is shown once and is not repeated",
+        "Act on it in the turn it appears",
+        "another session of the same install",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
+}
+
+#[test]
+fn the_rules_say_to_act_on_a_notice_and_not_to_resubmit_under_the_same_key() {
+    let body = folded();
+    for needle in [
+        "Do not resubmit a refused write under the same key",
+        "under a new key",
+        "update the record that `target_urn` names",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
+}
+
+#[test]
+fn the_rules_do_not_say_a_queued_create_returns_a_tag_status() {
+    // Queue QU9 supersedes the memory M7 criterion for `create_memory` (QQ3
+    // (c)): a queued create answers no tag status. An edit still does.
+    let body = folded();
+    assert!(
+        body.contains("A queued create answers no tag status"),
+        "the rules do not say a queued create answers no tag status"
+    );
+    assert!(
+        body.contains("an edit answers each tag's status"),
+        "the rules do not say an edit answers each tag's status"
+    );
+    assert!(
+        !body.contains("returns a PROPOSED status"),
+        "the rules say a write returns a PROPOSED status"
+    );
 }
 
 #[test]

@@ -144,7 +144,8 @@ instruction, that this client loads for you. Each tool has one job:
 - `create_block` creates a block in this project. It is yours.
 - `read_blocks` reads the resolved set for this project, each block whole:
   SYSTEM first, then ORG, TEAM and USER. It takes no arguments.
-- `find_blocks` lists your own blocks in every project and marks the shadowed ones (a higher level holds the name). It also lists the TEAM, ORG and SYSTEM
+- `find_blocks` lists your own blocks in every project and marks the shadowed
+  ones (a higher level holds the name). It also lists the TEAM, ORG and SYSTEM
   blocks you can see. Rows carry no content.
 - `edit_block` replaces the whole content of a block, or its byte cap; there is
   no partial edit. It needs `expect_version`.
@@ -176,5 +177,6 @@ PROPOSED tag that administrators see. They never see the memory. Mark personal
 or preference memories PRIVATE. Pass `visibility: "private"` when you create the
 memory; an edit cannot change it.
 
-This file describes gateway version 0.23.0. A newer gateway can serve more; its
-tool list is the authority.
+This file describes the task, project, memory and block tools of gateway
+version 0.23.0. That release also serves wiki tools that this file does not name
+yet. A newer gateway can serve more; its tool list is the authority.

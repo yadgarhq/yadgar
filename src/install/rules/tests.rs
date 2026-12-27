@@ -350,7 +350,8 @@ fn the_rules_teach_edit_task_patch_mode() {
         "`PATCH_NEW_SHA256_MISMATCH`",
         "`transition_task` can also return `VERSION_MISMATCH`",
         "`unspecified` means the prior status is unknown",
-        "This file describes gateway version 0.23.0.",
+        "This file describes the task, project, memory and block tools of gateway version 0.23.0.",
+        "That release also serves wiki tools that this file does not name yet.",
     ] {
         assert!(body.contains(needle), "the rules never say: {needle}");
     }

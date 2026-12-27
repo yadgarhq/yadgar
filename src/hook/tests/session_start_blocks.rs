@@ -198,6 +198,20 @@ fn an_empty_set_with_no_ambiguous_name_has_no_section() {
     assert!(!text.contains("(SYSTEM)"), "no block line at all: {text}");
 }
 
+/// A block heading with no room for any of its content is dropped too.
+#[test]
+fn a_heading_never_shows_without_its_content() {
+    let system = "s".repeat(1_902);
+    let blocks = vec![
+        block("s", "system", &system),
+        block("u", "user", &"u".repeat(500)),
+    ];
+    let text = section(&resolved(blocks, json!([]))).unwrap();
+    assert!(text.contains(&format!("> {system}\n")), "{text}");
+    assert!(!text.contains("- `u` (USER)"), "{text}");
+    assert!(text.ends_with(&format!("\n{CUT}")), "{text}");
+}
+
 #[test]
 fn a_set_that_fits_has_no_cut_line() {
     let read = resolved(vec![block("s", "system", &"q".repeat(1_900))], json!([]));
@@ -337,27 +351,47 @@ fn a_refused_or_failed_block_read_is_one_neutral_line_after_the_tasks() {
 
 #[test]
 fn a_block_read_past_the_deadline_is_the_neutral_line_and_the_tasks_still_print() {
+    // The stub holds the answer past TWICE the deadline, where the HTTP
+    // client's own timeout would fire: only the block arm's own deadline ends
+    // the wait at 1 s.
+    let deadline = Duration::from_secs(1);
+    let none = blocks_answer(vec![], json!([]));
     let started = Instant::now();
     let text = start(
         "b7-late",
         vec![
             route("find_tasks", "200 OK", one_task(), 0),
-            route(
-                "read_blocks",
-                "200 OK",
-                blocks_answer(vec![], json!([])),
-                5_000,
-            ),
+            route("read_blocks", "200 OK", none, 5_000),
         ],
-        Duration::from_secs(1),
+        deadline,
     )
     .expect("still output");
+    let took = started.elapsed();
     assert_neutral(&text);
+    assert!(took < deadline + Duration::from_millis(300), "{took:?}");
+}
+
+/// The live gateway (0.22) offers no block tool and answers `read_blocks`
+/// with `-32602 unknown tool: read_blocks`: no blocks, so nothing is printed.
+/// The same code with another message is still a failure.
+#[test]
+fn a_gateway_that_does_not_offer_the_block_tools_prints_nothing() {
+    let live =
+        r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"unknown tool: read_blocks"}}"#;
+    let routes = |body| {
+        vec![
+            route("find_tasks", "200 OK", one_task(), 0),
+            route("read_blocks", "200 OK", body, 0),
+        ]
+    };
+    let text = start("b7-not-offered", routes(live), DEADLINE).unwrap();
+    assert!(text.contains("- #3 [open] Ship B7"), "{text}");
     assert!(
-        started.elapsed() < Duration::from_secs(4),
-        "{:?}",
-        started.elapsed()
+        !text.contains("## Blocks") && !text.contains(UNLOADED),
+        "{text}"
     );
+    let other = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad arguments"}}"#;
+    assert_neutral(&start("b7-other-32602", routes(other), DEADLINE).unwrap());
 }
 
 /// The block read OVERLAPS the listing: two 7 s answers inside one 12 s

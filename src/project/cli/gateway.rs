@@ -175,7 +175,7 @@ fn worded(fault: crate::proxy::CallFault) -> String {
             )
         }
         CallFault::Malformed => "the gateway's answer to list_projects was not read".into(),
-        CallFault::Protocol(message) => {
+        CallFault::Protocol(_, message) => {
             format!("the gateway refused list_projects: {}", printable(&message))
         }
         CallFault::Refused(text) => format!("list_projects failed: {}", printable(&text)),

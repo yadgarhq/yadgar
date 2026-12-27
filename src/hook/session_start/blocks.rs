@@ -30,9 +30,9 @@
 //! ## It never stops a session
 //!
 //! A block read that fails, is refused, answers garbage or misses the
-//! deadline is ONE neutral line after the task list. No block service may be
-//! deployed at all: the gateway then refuses `read_blocks`, and the line says
-//! only that the blocks could not be loaded.
+//! deadline is ONE neutral line after the task list. A gateway that does not
+//! offer the block tools at all answers "unknown tool", and that prints
+//! nothing, as an empty set does (see [`parse`]).
 
 use std::time::Duration;
 
@@ -74,7 +74,7 @@ struct Ambiguous {
 }
 
 /// The resolved set: the blocks in the module's order, then the ambiguous names.
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 pub(super) struct Resolved {
     #[serde(default)]
     blocks: Vec<Block>,
@@ -89,11 +89,30 @@ pub(super) enum Read {
 }
 
 /// One `read_blocks` answer, read down to its `structuredContent`.
+///
+/// A gateway that does not offer the block tools (0.22 and earlier, or a
+/// deployment with no block module) answers `read_blocks` with JSON-RPC
+/// `-32602` `unknown tool: read_blocks`. That is not a failure: there are no
+/// blocks to load, so it reads as an empty set and prints nothing. Every other
+/// fault, a tool error included, is [`Read::Failed`].
 pub(super) fn parse(answer: Result<Value, CallFault>) -> Read {
-    answer
-        .ok()
-        .and_then(|content| serde_json::from_value(content).ok())
-        .map_or(Read::Failed, Read::Loaded)
+    match answer {
+        Err(CallFault::Protocol(Some(INVALID_PARAMS), message)) if not_offered(&message) => {
+            Read::Loaded(Resolved::default())
+        }
+        answer => answer
+            .ok()
+            .and_then(|content| serde_json::from_value(content).ok())
+            .map_or(Read::Failed, Read::Loaded),
+    }
+}
+
+/// JSON-RPC "invalid params", the code the gateway gives an unknown tool.
+const INVALID_PARAMS: i64 = -32602;
+
+/// Whether *message* is the gateway's unknown-tool refusal for `read_blocks`.
+fn not_offered(message: &str) -> bool {
+    message.trim().strip_prefix("unknown tool:").map(str::trim) == Some("read_blocks")
 }
 
 /// The task listing and the block read, CONCURRENTLY, each under *deadline*.
@@ -163,26 +182,40 @@ fn cut(lines: &[String]) -> String {
     }
     let budget = SHARE - CUT_LINE.len() - 1;
     let mut out = String::new();
+    // Where the last block heading starts, while no content line follows it.
+    let mut heading: Option<usize> = None;
     for line in lines {
         let needed = out.len() + usize::from(!out.is_empty()) + line.len();
         if needed <= budget {
+            let start = out.len();
             if !out.is_empty() {
                 out.push('\n');
             }
             out.push_str(line);
+            heading = is_heading(line).then_some(start);
             continue;
         }
         let room = budget.saturating_sub(out.len() + 1);
         let end = boundary(line, room);
-        if line.starts_with("> ") && end > 2 {
-            out.push('\n');
-            out.push_str(&line[..end]);
+        if line.starts_with("> ") {
+            if end > 2 {
+                out.push('\n');
+                out.push_str(&line[..end]);
+            } else if let Some(start) = heading {
+                // No room for any of its content: a heading never shows alone.
+                out.truncate(start);
+            }
         }
         break;
     }
     out.push('\n');
     out.push_str(CUT_LINE);
     out
+}
+
+/// Whether *line* is a block's heading, ``- `<name>` (<LEVEL>)``.
+fn is_heading(line: &str) -> bool {
+    line.starts_with("- `") && line.ends_with(')') && !line.contains("`: not injected")
 }
 
 /// The last character boundary of *text* at or before byte *at*.

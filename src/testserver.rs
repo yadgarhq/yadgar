@@ -1,9 +1,13 @@
-//! One request, one answer, and what arrived — for tests that need a socket.
+//! Scripted answers, and the requests that arrived — for tests that need a
+//! socket.
 //!
 //! Deliberately not a web framework and deliberately not shared state: each call
-//! binds its own ephemeral port, serves exactly one connection and stops. A test
-//! that needs a second request starts a second server, so no test can ever
-//! observe another test's traffic.
+//! binds its own ephemeral port and serves its own script, so no test can ever
+//! observe another test's traffic. The script's requests are served one
+//! connection at a time, in the order they arrive. After the script, the server
+//! keeps its port until the test's runtime is dropped: it answers `read_blocks`
+//! and closes any other connection unanswered (or holds it, for
+//! [`answer_each_then_hold`]).
 //!
 //! It exists for the properties that live in the request itself. A credential
 //! attached inside a request builder and a status code checked on the way back
@@ -13,8 +17,9 @@
 //! **A `read_blocks` CALL IS ANSWERED APART** (block B7). `session-start` reads
 //! the blocks CONCURRENTLY with the task listing, so a hook test sends two
 //! requests that race for the one scripted answer. Every server here answers a
-//! `read_blocks` call with an empty set, which renders no section, and never
-//! spends a scripted answer on it or records it. A test of the block read
+//! `read_blocks` call with an empty set ([`NO_BLOCKS`]), which renders no
+//! section, OUTSIDE the script: before, during or after it, a block read never
+//! spends a scripted answer and is never in the requests returned. A test of the block read
 //! itself uses [`answer_by_tool`].
 
 use std::net::SocketAddr;
@@ -23,7 +28,8 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::task::JoinHandle;
 
-/// Bind an ephemeral port and answer the first request with *status* and *body*.
+/// Bind an ephemeral port and answer the first request that is not a
+/// `read_blocks` call with *status* and *body*.
 ///
 /// Returns the address to point a client at, and a handle yielding THE WHOLE
 /// REQUEST as it arrived on the wire — head, blank line, and the body when the
@@ -51,10 +57,11 @@ pub async fn answer_once(
     (addr, served)
 }
 
-/// [`answer_once`] for a conversation: answer each request in turn with the
-/// next of *answers*, one connection each, and yield every request as it
-/// arrived. Each response says `Connection: close`, so the client opens a new
-/// connection per request and the order is the order sent.
+/// [`answer_once`] for a conversation: answer each request that is not a
+/// `read_blocks` call with the next of *answers*, in the order the connections
+/// arrive, and yield those requests as they arrived. Each response says
+/// `Connection: close`, so the client opens a new connection per request and,
+/// for one client sending one request at a time, the order is the order sent.
 pub async fn answer_each(
     answers: Vec<(&'static str, &'static str)>,
 ) -> (SocketAddr, JoinHandle<Vec<String>>) {
@@ -73,9 +80,10 @@ pub async fn answer_each(
     (addr, served)
 }
 
-/// [`answer_each`], then accept ONE more connection and never answer it: a
-/// gateway that stalls after the first requests. The handle never completes;
-/// dropping the runtime ends it.
+/// [`answer_each`], then hold every later connection that is not a
+/// `read_blocks` call open and never answer it: a gateway that stalls after
+/// the first requests. Block reads are still answered. The server runs until
+/// the runtime is dropped.
 pub async fn answer_each_then_hold(answers: Vec<(&'static str, &'static str)>) -> SocketAddr {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await

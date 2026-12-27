@@ -648,3 +648,51 @@ fn the_rules_say_how_blocks_reach_a_session_and_how_they_change() {
         assert!(body.contains(needle), "the rules never say: {needle}");
     }
 }
+
+#[test]
+fn the_rules_say_create_wiki_page_answers_queued_with_a_job_id_its_key_and_warnings() {
+    // Queue QU13: gateway QU12 queues `create_wiki_page` (SubmitWikiPage) and
+    // answers `{"queued":true,"job_id","idempotency_key"}` plus any
+    // `warnings`. The name is written WITHOUT backticks: the served-name
+    // tests refuse a backticked wiki tool the gateway list does not carry
+    // yet (W7, yaadgaar 787, is not a gate under ADR-1804).
+    let body = folded();
+    for needle in [
+        "create_wiki_page always queues",
+        "answers `{\"queued\":true,\"job_id\",\"idempotency_key\"}` and any `warnings`",
+        "The page has no id or version yet",
+        "A failed queued page create arrives later as a `notice`, as a memory create's does",
+        "The same-key rule above covers a queued page create too",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
+}
+
+#[test]
+fn the_rules_name_create_wiki_page_once_and_never_in_backticks() {
+    // QU13: one name per tool, and no backticks until W7 serves the wiki
+    // names in `GATEWAY_TOOLS`.
+    let spans = backticked(RULES_BODY);
+    assert!(
+        !spans.contains(&"create_wiki_page"),
+        "create_wiki_page is in backticks"
+    );
+    let n = RULES_BODY.matches("create_wiki_page").count();
+    assert_eq!(n, 1, "create_wiki_page appears {n} times, not 1");
+}
+
+#[test]
+fn no_sentence_says_create_wiki_page_returns_the_page_id_or_version() {
+    // QU13 criterion 2: a queued page create has no id or version to return.
+    let body = folded();
+    for sentence in body.split(". ") {
+        if sentence.contains("create_wiki_page") {
+            let s = sentence.to_lowercase();
+            assert!(
+                !(s.contains("returns") || s.contains("answers with"))
+                    || (!s.contains(" id") && !s.contains("version")),
+                "a sentence says create_wiki_page returns an id or version: {sentence}"
+            );
+        }
+    }
+}

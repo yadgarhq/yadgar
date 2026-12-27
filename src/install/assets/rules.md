@@ -146,9 +146,11 @@ memory first and answers with its id. The tool description says which one you
 have.
 
 Where the gateway offers the wiki, create_wiki_page always queues. It
-answers `{"queued":true,"job_id","idempotency_key"}` and any `warnings`, as a
-memory create does. The page has no id or version yet. A failed queued page
-create arrives later as a `notice`, as a memory create's does.
+answers `{"queued":true,"job_id","idempotency_key"}`, as a queued memory
+create does, and adds `warnings` when the module sends any, such as for a page
+over 65,536 bytes. The page has no id or version yet. On a gateway with a
+queue, a failed queued page create arrives later as a `notice`, as a memory
+create's does.
 
 A queued write that the module refuses, or gives up on, comes back later as a
 `notice` item on a later tool answer in the same project. Each notice is one

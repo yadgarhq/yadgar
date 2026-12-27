@@ -659,9 +659,9 @@ fn the_rules_say_create_wiki_page_answers_queued_with_a_job_id_its_key_and_warni
     let body = folded();
     for needle in [
         "create_wiki_page always queues",
-        "answers `{\"queued\":true,\"job_id\",\"idempotency_key\"}` and any `warnings`",
+        "answers `{\"queued\":true,\"job_id\",\"idempotency_key\"}`, as a queued memory create does, and adds `warnings` when the module sends any, such as for a page over 65,536 bytes",
         "The page has no id or version yet",
-        "A failed queued page create arrives later as a `notice`, as a memory create's does",
+        "On a gateway with a queue, a failed queued page create arrives later as a `notice`, as a memory create's does",
         "The same-key rule above covers a queued page create too",
     ] {
         assert!(body.contains(needle), "the rules never say: {needle}");
@@ -682,17 +682,38 @@ fn the_rules_name_create_wiki_page_once_and_never_in_backticks() {
 }
 
 #[test]
-fn no_sentence_says_create_wiki_page_returns_the_page_id_or_version() {
+fn the_wiki_paragraph_never_promises_a_page_id_or_version() {
     // QU13 criterion 2: a queued page create has no id or version to return.
+    // The guard reads the whole paragraph, not only sentences that name the
+    // tool, so a later sentence cannot promise one.
     let body = folded();
-    for sentence in body.split(". ") {
-        if sentence.contains("create_wiki_page") {
-            let s = sentence.to_lowercase();
-            assert!(
-                !(s.contains("returns") || s.contains("answers with"))
-                    || (!s.contains(" id") && !s.contains("version")),
-                "a sentence says create_wiki_page returns an id or version: {sentence}"
-            );
+    let start = body
+        .find("Where the gateway offers the wiki")
+        .expect("wiki paragraph");
+    let end = start
+        + body[start..]
+            .find("A queued write that the module refuses")
+            .expect("end of the wiki paragraph");
+    for sentence in body[start..end].split(". ") {
+        let s = sentence.to_lowercase();
+        if s.contains("no id or version") {
+            continue;
         }
+        let verb = ["returns", "answers with", "gives"]
+            .iter()
+            .any(|v| s.contains(v));
+        let object = [
+            "page id",
+            "page's id",
+            "its id",
+            "id and version",
+            "and version",
+        ]
+        .iter()
+        .any(|o| s.contains(o));
+        assert!(
+            !(verb && object),
+            "the wiki paragraph promises an id or version: {sentence}"
+        );
     }
 }

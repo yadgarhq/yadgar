@@ -54,8 +54,8 @@ No tool creates a project, so a project is never created automatically.
 
 **The tools.** The descriptions and argument schemas in the server's tool list
 are the authority; read them. Today the tools are task tools, one project
-tool and memory tools, named here without the `mcp__yaadgaar__` prefix. The
-task tools come first:
+tool, memory tools and block tools, named here without the `mcp__yaadgaar__`
+prefix. The task tools come first:
 
 - `find_tasks` lists the project's tasks, oldest first (by `id`, a UUIDv7),
   one page at a time. To get only some statuses, pass `statuses`, for example
@@ -138,6 +138,25 @@ needs. Each tool has one job:
 These names are the only memory tools. There is no tool named after the words
 "memorize" or "forget".
 
+**The block tools.** A block is a named piece of context, such as a standing
+instruction, that this client loads for you. Each tool has one job:
+
+- `create_block` creates a block in this project. It is yours.
+- `read_blocks` reads the resolved set for this project, each block whole:
+  SYSTEM first, then ORG, TEAM and USER. It takes no arguments.
+- `find_blocks` lists your own blocks in every project and marks the shadowed ones (a higher level holds the name). It also lists the TEAM, ORG and SYSTEM
+  blocks you can see. Rows carry no content.
+- `edit_block` replaces the whole content of a block, or its byte cap; there is
+  no partial edit. It needs `expect_version`.
+- `remove_block` removes a block. It needs `expect_version`.
+
+A block is injected at the start of every session, after the task list. A
+block is at most its byte cap. A block over its byte cap, or over the
+project's budget (`BLOCK_BUDGET`), is refused, not truncated. The session-start
+section has a fixed share of the context. When it is cut, it ends with the line
+`(cut at 2,000 bytes; call read_blocks for every block)`: then call the read
+tool above for every block.
+
 **Capture routing.** The words "memorize", "remember", "record" and "forget"
 mean "put this where it belongs". Pick the destination by the kind of content:
 
@@ -157,5 +176,5 @@ PROPOSED tag that administrators see. They never see the memory. Mark personal
 or preference memories PRIVATE. Pass `visibility: "private"` when you create the
 memory; an edit cannot change it.
 
-This file describes gateway version 0.19.0. A newer gateway can serve more; its
+This file describes gateway version 0.23.0. A newer gateway can serve more; its
 tool list is the authority.

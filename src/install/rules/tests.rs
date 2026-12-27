@@ -13,12 +13,15 @@ use super::*;
 /// **IT PINS `assets/rules.md` TO A HAND-COPIED LIST, NOT TO THE LIVE
 /// GATEWAY.** Nothing here can see what a deployment serves; a gateway that
 /// renames a tool leaves this green. The rules therefore point the agent at
-/// the `tools/list` descriptions as the authority and name these eleven as
+/// the `tools/list` descriptions as the authority and name these sixteen as
 /// the current set.
 ///
 /// The list mirrors `yadgarhq/gateway` `src/tools.rs` `SERVED` at v0.19.0 (11
 /// names, in that order): the five task tools, `list_projects`, and the five
-/// memory tools of memory stage M6.
+/// memory tools of memory stage M6. Block stage B7 appends the five block
+/// tools in `SERVED`'s order at gateway v0.23.0 (block B6, `212994a`). The
+/// wiki tools `SERVED` also holds at v0.23.0 are not here: the wiki stage of
+/// this client names them.
 ///
 /// Earlier source: `yadgarhq/gateway` `src/tools.rs` `SERVED` at `2b970b7`, and the
 /// `tools/list` measured on a VM against chart v0.24.17 on 2026-10-17
@@ -26,7 +29,7 @@ use super::*;
 /// `create_project` and v0.17.0 removed it again (ADR-1784 R4: only the
 /// `yaadgaar project create` command creates a project). When the gateway
 /// grows a tool, this list and `assets/rules.md` change together.
-const GATEWAY_TOOLS: [&str; 11] = [
+const GATEWAY_TOOLS: [&str; 16] = [
     "create_task",
     "read_task",
     "find_tasks",
@@ -38,6 +41,11 @@ const GATEWAY_TOOLS: [&str; 11] = [
     "find_memories",
     "edit_memory",
     "remove_memory",
+    "create_block",
+    "read_blocks",
+    "find_blocks",
+    "edit_block",
+    "remove_block",
 ];
 
 /// Every `backticked` span in *text*.
@@ -65,7 +73,9 @@ fn the_rules_name_no_tool_the_gateway_does_not_serve() {
     // memories, the wiki, or recall — and is not served is an instruction
     // the agent cannot follow. Status names and argument names
     // (`in_progress`, `expect_version`) carry none of these words.
-    const TOOL_WORDS: [&str; 6] = ["task", "tasks", "memory", "memorize", "wiki", "recall"];
+    const TOOL_WORDS: [&str; 8] = [
+        "task", "tasks", "memory", "memorize", "wiki", "recall", "block", "blocks",
+    ];
     for span in backticked(RULES_BODY) {
         let identifier =
             !span.is_empty() && span.chars().all(|c| c.is_ascii_lowercase() || c == '_');
@@ -340,7 +350,7 @@ fn the_rules_teach_edit_task_patch_mode() {
         "`PATCH_NEW_SHA256_MISMATCH`",
         "`transition_task` can also return `VERSION_MISMATCH`",
         "`unspecified` means the prior status is unknown",
-        "This file describes gateway version 0.19.0.",
+        "This file describes gateway version 0.23.0.",
     ] {
         assert!(body.contains(needle), "the rules never say: {needle}");
     }
@@ -349,6 +359,7 @@ fn the_rules_teach_edit_task_patch_mode() {
         "gateway version 0.15.2",
         "gateway version 0.16.41",
         "gateway version 0.17.0",
+        "gateway version 0.19.0",
     ] {
         assert!(!body.contains(old), "the rules still describe {old}");
     }
@@ -511,5 +522,41 @@ fn every_backticked_tool_shaped_name_is_a_served_tool() {
                 "the rules name `{span}`, which the gateway does not serve"
             );
         }
+    }
+}
+
+#[test]
+fn the_rules_name_each_block_tool_once() {
+    // Block stage B7: each block tool is named once, in backticks, in
+    // gateway B6's `SERVED` order.
+    let spans = backticked(RULES_BODY);
+    for tool in [
+        "create_block",
+        "read_blocks",
+        "find_blocks",
+        "edit_block",
+        "remove_block",
+    ] {
+        let n = spans.iter().filter(|s| **s == tool).count();
+        assert_eq!(n, 1, "`{tool}` appears {n} times in backticks, not once");
+    }
+}
+
+#[test]
+fn the_rules_say_how_blocks_reach_a_session_and_how_they_change() {
+    // Block stage B7 (ADR-1687 to ADR-1693): injected at every session start,
+    // bounded by its byte cap, refused rather than truncated, whole-replace
+    // edits, `find_blocks` across projects with the shadowed ones marked, and
+    // a cut session-start section that names `read_blocks`.
+    let body = folded();
+    for needle in [
+        "is injected at the start of every session",
+        "at most its byte cap",
+        "is refused, not truncated",
+        "replaces the whole content",
+        "`find_blocks` lists your own blocks in every project and marks the shadowed ones",
+        "(cut at 2,000 bytes; call read_blocks for every block)",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
     }
 }

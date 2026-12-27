@@ -9,8 +9,16 @@
 //! attached inside a request builder and a status code checked on the way back
 //! are both invisible to a pure function, which is why deleting either survived
 //! a full suite.
+//!
+//! **A `read_blocks` CALL IS ANSWERED APART** (block B7). `session-start` reads
+//! the blocks CONCURRENTLY with the task listing, so a hook test sends two
+//! requests that race for the one scripted answer. Every server here answers a
+//! `read_blocks` call with an empty set, which renders no section, and never
+//! spends a scripted answer on it or records it. A test of the block read
+//! itself uses [`answer_by_tool`].
 
 use std::net::SocketAddr;
+use std::time::Duration;
 
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::task::JoinHandle;
@@ -35,7 +43,11 @@ pub async fn answer_once(
         .expect("a loopback port");
     let addr = listener.local_addr().expect("the bound address");
 
-    let served = tokio::spawn(async move { serve_one(&listener, status, body).await });
+    let served = tokio::spawn(async move {
+        let request = serve_one(&listener, status, body).await;
+        tokio::spawn(after_script(listener, false));
+        request
+    });
     (addr, served)
 }
 
@@ -55,6 +67,7 @@ pub async fn answer_each(
         for (status, body) in answers {
             requests.push(serve_one(&listener, status, body).await);
         }
+        tokio::spawn(after_script(listener, false));
         requests
     });
     (addr, served)
@@ -72,21 +85,98 @@ pub async fn answer_each_then_hold(answers: Vec<(&'static str, &'static str)>) -
         for (status, body) in answers {
             serve_one(&listener, status, body).await;
         }
-        let held = listener.accept().await;
-        std::future::pending::<()>().await;
-        drop(held);
+        after_script(listener, true).await;
     });
     addr
 }
 
-/// Accept one connection on *listener*, read the whole request, answer it.
+/// The empty `read_blocks` answer every scripted server gives.
+pub const NO_BLOCKS: &str = r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{}"}],"structuredContent":{"blocks":[],"ambiguous":[]}}}"#;
+
+/// One route of [`answer_by_tool`]: the tool name, then the status, the body
+/// and how long to wait before answering.
+pub type Route = (&'static str, &'static str, &'static str, Duration);
+
+/// Answer every `tools/call` by its tool name, CONCURRENTLY: each connection
+/// is served by a task of its own, so two requests delayed 7 s each are both
+/// answered about 7 s after they arrive, not 14 s. A tool with no route gets
+/// a 500. Serves until the runtime is dropped.
+pub async fn answer_by_tool(routes: Vec<Route>) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a loopback port");
+    let addr = listener.local_addr().expect("the bound address");
+    tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let routes = routes.clone();
+            tokio::spawn(async move {
+                let request = read_request(&mut socket).await;
+                let tool = tool_of(&request);
+                let (status, body, delay) = routes
+                    .iter()
+                    .find(|r| Some(r.0) == tool.as_deref())
+                    .map_or(("500 Internal Server Error", "{}", Duration::ZERO), |r| {
+                        (r.1, r.2, r.3)
+                    });
+                tokio::time::sleep(delay).await;
+                respond(&mut socket, status, body).await;
+            });
+        }
+    });
+    addr
+}
+
+/// After the scripted answers: answer each `read_blocks` call with
+/// [`NO_BLOCKS`]; close any other connection at once (as a stopped server
+/// would refuse it), or, when *hold*, keep it open and never answer.
+async fn after_script(listener: tokio::net::TcpListener, hold: bool) {
+    let mut held = Vec::new();
+    while let Ok((mut socket, _)) = listener.accept().await {
+        let request = read_request(&mut socket).await;
+        if is_block_read(&request) {
+            respond(&mut socket, "200 OK", NO_BLOCKS).await;
+        } else if hold {
+            held.push(socket);
+        }
+    }
+}
+
+/// The `params.name` of a `tools/call` request, when it has one.
+fn tool_of(request: &str) -> Option<String> {
+    let (_, body) = request.split_once("\r\n\r\n")?;
+    let value: serde_json::Value = serde_json::from_str(body).ok()?;
+    value
+        .pointer("/params/name")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+}
+
+fn is_block_read(request: &str) -> bool {
+    tool_of(request).as_deref() == Some("read_blocks")
+}
+
+/// Accept connections on *listener* until one is not a `read_blocks` call;
+/// answer the block reads with [`NO_BLOCKS`], and that one with *status* and
+/// *body*. The request returned is that one, as it arrived.
 async fn serve_one(
     listener: &tokio::net::TcpListener,
     status: &'static str,
     body: &'static str,
 ) -> String {
-    let (mut socket, _) = listener.accept().await.expect("one connection");
+    loop {
+        let (mut socket, _) = listener.accept().await.expect("one connection");
+        let request = read_request(&mut socket).await;
+        if is_block_read(&request) {
+            respond(&mut socket, "200 OK", NO_BLOCKS).await;
+            continue;
+        }
+        respond(&mut socket, status, body).await;
+        return request;
+    }
+}
 
+/// Read the whole request off *socket*: head, blank line, declared body.
+async fn read_request(socket: &mut tokio::net::TcpStream) -> String {
     // READ UNTIL THE HEAD IS COMPLETE, not once. A single `read` returns
     // whatever one TCP segment happened to carry, so a test asserting on a
     // header would pass or fail on packet boundaries.
@@ -120,13 +210,17 @@ async fn serve_one(
         }
     }
 
+    head
+}
+
+/// Answer on *socket* with *status* and *body*, and say `Connection: close`.
+async fn respond(socket: &mut tokio::net::TcpStream, status: &str, body: &str) {
     let response = format!(
         "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len(),
     );
     let _ = socket.write_all(response.as_bytes()).await;
     let _ = socket.flush().await;
-    head
 }
 
 /// The declared body length, or `None` when the request declared none.

@@ -648,3 +648,72 @@ fn the_rules_say_how_blocks_reach_a_session_and_how_they_change() {
         assert!(body.contains(needle), "the rules never say: {needle}");
     }
 }
+
+#[test]
+fn the_rules_say_create_wiki_page_answers_queued_with_a_job_id_its_key_and_warnings() {
+    // Queue QU13: gateway QU12 queues `create_wiki_page` (SubmitWikiPage) and
+    // answers `{"queued":true,"job_id","idempotency_key"}` plus any
+    // `warnings`. The name is written WITHOUT backticks: the served-name
+    // tests refuse a backticked wiki tool the gateway list does not carry
+    // yet (W7, yaadgaar 787, is not a gate under ADR-1804).
+    let body = folded();
+    for needle in [
+        "create_wiki_page always queues",
+        "answers `{\"queued\":true,\"job_id\",\"idempotency_key\"}`, as a queued memory create does, and adds `warnings` when the module sends any, such as for a page over 65,536 bytes",
+        "The page has no id or version yet",
+        "On a gateway with a queue, a failed queued page create arrives later as a `notice`, as a memory create's does",
+        "The same-key rule above covers a queued page create too",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
+}
+
+#[test]
+fn the_rules_name_create_wiki_page_once_and_never_in_backticks() {
+    // QU13: one name per tool, and no backticks until W7 serves the wiki
+    // names in `GATEWAY_TOOLS`.
+    let spans = backticked(RULES_BODY);
+    assert!(
+        !spans.contains(&"create_wiki_page"),
+        "create_wiki_page is in backticks"
+    );
+    let n = RULES_BODY.matches("create_wiki_page").count();
+    assert_eq!(n, 1, "create_wiki_page appears {n} times, not 1");
+}
+
+#[test]
+fn the_wiki_paragraph_never_promises_a_page_id_or_version() {
+    // QU13 criterion 2: a queued page create has no id or version to return.
+    // The guard reads the whole paragraph, not only sentences that name the
+    // tool, so a later sentence cannot promise one.
+    let body = folded();
+    let start = body
+        .find("Where the gateway offers the wiki")
+        .expect("wiki paragraph");
+    let end = start
+        + body[start..]
+            .find("A queued write that the module refuses")
+            .expect("end of the wiki paragraph");
+    for sentence in body[start..end].split(". ") {
+        let s = sentence.to_lowercase();
+        if s.contains("no id or version") {
+            continue;
+        }
+        let verb = ["returns", "answers with", "gives"]
+            .iter()
+            .any(|v| s.contains(v));
+        let object = [
+            "page id",
+            "page's id",
+            "its id",
+            "id and version",
+            "and version",
+        ]
+        .iter()
+        .any(|o| s.contains(o));
+        assert!(
+            !(verb && object),
+            "the wiki paragraph promises an id or version: {sentence}"
+        );
+    }
+}

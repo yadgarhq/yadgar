@@ -145,6 +145,13 @@ was queued under. The memory has no id yet. A gateway with no queue stores the
 memory first and answers with its id. The tool description says which one you
 have.
 
+Where the gateway offers the wiki, create_wiki_page always queues. It
+answers `{"queued":true,"job_id","idempotency_key"}`, as a queued memory
+create does, and adds `warnings` when the module sends any, such as for a page
+over 65,536 bytes. The page has no id or version yet. On a gateway with a
+queue, a failed queued page create arrives later as a `notice`, as a memory
+create's does.
+
 A queued write that the module refuses, or gives up on, comes back later as a
 `notice` item on a later tool answer in the same project. Each notice is one
 text item appended to `content`, at most five per answer; a project-resolution
@@ -167,7 +174,8 @@ the same key: if an earlier attempt was applied, the write replays and nothing
 is stored twice. For any other `reason`, nothing was stored: fix the content and
 create it again under a new key, or update the record `target_urn` names; if you
 cannot fix it, tell the person. Use the same key also to repeat a write whose
-answer you did not receive.
+answer you did not receive. The same-key rule above covers a queued page
+create too.
 
 **The block tools.** A block is a named piece of context, such as a standing
 instruction, that this client loads for you. Each tool has one job:

@@ -54,8 +54,8 @@ No tool creates a project, so a project is never created automatically.
 
 **The tools.** The descriptions and argument schemas in the server's tool list
 are the authority; read them. Today the tools are task tools, one project
-tool, memory tools and block tools, named here without the `mcp__yaadgaar__`
-prefix. The task tools come first:
+tool, memory tools, block tools and agent-prompt tools, named here without the
+`mcp__yaadgaar__` prefix. The task tools come first:
 
 - `find_tasks` lists the project's tasks, oldest first (by `id`, a UUIDv7),
   one page at a time. To get only some statuses, pass `statuses`, for example
@@ -212,11 +212,12 @@ one job:
 - `read_agent_prompt` reads one prompt whole. Give `id` (with an optional
   `version`), or give `name` (with `kind`, a pattern when you give no `kind`).
   The answer carries `content`, `level`, `version` and `content_sha256`.
-  Without a `kind`, a read by name returns the first of the system, org, team
-  and the user's own prompt that holds the name.
+  With or without a `kind`, a read by name returns the first prompt of that
+  kind, of the system, org, team and the user's own, that holds the name.
 - `find_agent_prompts` lists the prompts you can see, of one `kind` or of
   every kind, optionally by `name_prefix`, one page at a time. Rows carry no
-  content. A row carries `shadowed`: true when a higher level holds the name.
+  content. A row carries `shadowed`: true on a user prompt whose name a system or org
+  prompt, or a prompt of one of your teams, holds.
 - `find_agent_prompt_versions` lists the past versions of one prompt by `id`,
   newest first. Rows carry no content. To read an old version, give its `id`
   and `version` to the read tool.
@@ -238,16 +239,18 @@ An unknown pattern is an error, never a licence for a bespoke prompt. The
 refusal starts with `UNRESOLVED_NAME:`. A discipline that the pattern composes
 and that has no prompt is refused with `UNRESOLVED_DISCIPLINE:`. A name that
 two of your teams define is refused with `AMBIGUOUS_LEVEL:`: read one team's
-prompt by its `id`. After any of these, do not write a dispatch prompt of your
+prompt by its `id`. The compose tool cannot choose a team: after
+`AMBIGUOUS_LEVEL:` from it, tell the person. After any of these, do not write a dispatch prompt of your
 own in its place. List the prompts to find the right name, or tell the person.
 
 Only user-level prompts are written through these tools. System prompts change
 only with a new chart version. Org and team prompts change only through the
-organisation's Argo CD values. A seeded prompt cannot be edited or removed:
-the refusal starts with `SEEDED_READ_ONLY:`. A user prompt whose name a
+organisation's Argo CD values. A seeded prompt cannot be edited or removed.
+The refusal can start with `SEEDED_READ_ONLY:`, or it can be a plain refusal. A user prompt whose name a
 system, org or team prompt holds is listed as shadowed and is never used.
-If an edit or a remove is refused because the version moved, read the prompt
-again and retry once with the new version.
+If an edit or a remove is refused because the version moved, the refusal can
+start with `VERSION_MISMATCH:`. Read the prompt again and retry once with the
+new version.
 
 **Capture routing.** The words "memorize", "remember", "record" and "forget"
 mean "put this where it belongs". Pick the destination by the kind of content:
@@ -269,6 +272,6 @@ answers no tag status; an edit that writes tags answers each tag's status. Mark 
 or preference memories PRIVATE. Pass `visibility: "private"` when you create the
 memory; an edit cannot change it.
 
-This file describes the task, project, memory and block tools of gateway
-version 0.23.0. That release also serves wiki tools that this file does not name
+This file describes the task, project, memory, block and agent-prompt tools of
+gateway version 0.23.2. That release also serves wiki tools that this file does not name
 yet. A newer gateway can serve more; its tool list is the authority.

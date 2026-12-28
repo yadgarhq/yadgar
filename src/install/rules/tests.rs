@@ -360,7 +360,7 @@ fn the_rules_teach_edit_task_patch_mode() {
         "`PATCH_NEW_SHA256_MISMATCH`",
         "`transition_task` can also return `VERSION_MISMATCH`",
         "`unspecified` means the prior status is unknown",
-        "This file describes the task, project, memory and block tools of gateway version 0.23.0.",
+        "This file describes the task, project, memory, block and agent-prompt tools of gateway version 0.23.2.",
         "That release also serves wiki tools that this file does not name yet.",
     ] {
         assert!(body.contains(needle), "the rules never say: {needle}");
@@ -371,6 +371,7 @@ fn the_rules_teach_edit_task_patch_mode() {
         "gateway version 0.16.41",
         "gateway version 0.17.0",
         "gateway version 0.19.0",
+        "gateway version 0.23.0",
     ] {
         assert!(!body.contains(old), "the rules still describe {old}");
     }
@@ -815,7 +816,7 @@ fn the_rules_say_which_prompt_a_read_by_name_returns() {
     // ADR-1618.
     let body = folded();
     for needle in [
-        "a read by name returns the first of the system, org, team and the user's own prompt that holds the name",
+        "a read by name returns the first prompt of that kind, of the system, org, team and the user's own, that holds the name",
         "a pattern when you give no `kind`",
     ] {
         assert!(body.contains(needle), "the rules never say: {needle}");
@@ -837,11 +838,29 @@ fn the_rules_say_who_writes_each_level_and_what_shadowed_means() {
 }
 
 #[test]
-fn the_agent_prompt_paragraph_keeps_the_memory_tool_count() {
-    // The agent-prompt text must not add a `create_memory` mention.
-    let n = backticked(RULES_BODY)
-        .iter()
-        .filter(|s| **s == "create_memory")
-        .count();
-    assert_eq!(n, 2);
+fn the_agent_prompt_section_does_not_name_create_memory() {
+    // Counts only inside the section the name says: it starts at its heading
+    // and ends at the capture-routing heading.
+    let start = RULES_BODY.find("**The agent-prompt tools.**").unwrap();
+    let end = RULES_BODY.find("**Capture routing.**").unwrap();
+    assert!(start < end);
+    assert!(!RULES_BODY[start..end].contains("create_memory"));
+}
+
+#[test]
+fn the_rules_pin_the_agent_prompt_tool_details() {
+    // Review of AP7: each needle kills a one-line mutation of the text.
+    let body = folded();
+    for needle in [
+        "past versions of one prompt by `id`, newest first",
+        "`content` replaces the whole content",
+        "With or without a `kind`, a read by name returns the first prompt of that kind, of the system, org, team and the user's own, that holds the name",
+        "`shadowed`: true on a user prompt whose name a system or org prompt, or a prompt of one of your teams, holds",
+        "A seeded prompt cannot be edited or removed. The refusal can start with `SEEDED_READ_ONLY:`, or it can be a plain refusal",
+        "the refusal can start with `VERSION_MISMATCH:`",
+        "The compose tool cannot choose a team: after `AMBIGUOUS_LEVEL:` from it, tell the person",
+        "Today the tools are task tools, one project tool, memory tools, block tools and agent-prompt tools",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
 }

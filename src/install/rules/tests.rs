@@ -21,7 +21,10 @@ use super::*;
 /// memory tools of memory stage M6. Block stage B7 appends the five block
 /// tools in `SERVED`'s order at gateway v0.23.0 (block B6, `212994a`). The
 /// wiki tools `SERVED` also holds at v0.23.0 are not here: the wiki stage of
-/// this client names them.
+/// this client names them. Agent-prompt stage AP7 appends the seven
+/// agent-prompt tools in `SERVED`'s order at gateway `b39867f` (agent-prompt
+/// AP6, gateway#287). They are OPTIONAL per deployment (ADR-1851): the fixture
+/// pins the prose to the names, and the prose says they may be absent.
 ///
 /// Earlier source: `yadgarhq/gateway` `src/tools.rs` `SERVED` at `2b970b7`, and the
 /// `tools/list` measured on a VM against chart v0.24.17 on 2026-10-17
@@ -29,7 +32,7 @@ use super::*;
 /// `create_project` and v0.17.0 removed it again (ADR-1784 R4: only the
 /// `yaadgaar project create` command creates a project). When the gateway
 /// grows a tool, this list and `assets/rules.md` change together.
-const GATEWAY_TOOLS: [&str; 16] = [
+const GATEWAY_TOOLS: [&str; 23] = [
     "create_task",
     "read_task",
     "find_tasks",
@@ -46,6 +49,13 @@ const GATEWAY_TOOLS: [&str; 16] = [
     "find_blocks",
     "edit_block",
     "remove_block",
+    "create_agent_prompt",
+    "read_agent_prompt",
+    "find_agent_prompts",
+    "find_agent_prompt_versions",
+    "edit_agent_prompt",
+    "remove_agent_prompt",
+    "compose_agent_prelude",
 ];
 
 /// Every `backticked` span in *text*.
@@ -716,4 +726,122 @@ fn the_wiki_paragraph_never_promises_a_page_id_or_version() {
             "the wiki paragraph promises an id or version: {sentence}"
         );
     }
+}
+
+const AGENT_PROMPT_TOOLS: [&str; 7] = [
+    "create_agent_prompt",
+    "read_agent_prompt",
+    "find_agent_prompts",
+    "find_agent_prompt_versions",
+    "edit_agent_prompt",
+    "remove_agent_prompt",
+    "compose_agent_prelude",
+];
+
+#[test]
+fn the_rules_name_each_agent_prompt_tool_once_in_served_order() {
+    // Agent-prompt stage AP7: one name per tool, in backticks, in gateway
+    // AP6's `SERVED` order.
+    let spans = backticked(RULES_BODY);
+    let mut last = 0;
+    for tool in AGENT_PROMPT_TOOLS {
+        let n = spans.iter().filter(|s| **s == tool).count();
+        assert_eq!(n, 1, "`{tool}` appears {n} times in backticks, not once");
+        let at = RULES_BODY.find(&format!("`{tool}`")).unwrap();
+        assert!(at >= last, "`{tool}` is out of served order");
+        last = at;
+    }
+}
+
+#[test]
+fn the_agent_prompt_names_join_the_fixture_after_the_base_names() {
+    assert_eq!(GATEWAY_TOOLS.len(), 23);
+    assert_eq!(&GATEWAY_TOOLS[16..], &AGENT_PROMPT_TOOLS[..]);
+}
+
+#[test]
+fn the_rules_never_name_agent_dispatch_prelude() {
+    // ADR-1684: the engine's tool is not carried over and has no alias.
+    assert!(!RULES_BODY.contains("agent_dispatch_prelude"));
+}
+
+#[test]
+fn the_rules_say_the_agent_prompt_tools_are_optional() {
+    // ADR-1851 step 1: a gateway with no agent-prompt upstream lists none of
+    // the seven, and a call is the unknown-tool error.
+    let body = folded();
+    for needle in [
+        "The seven agent-prompt tools are optional",
+        "a gateway with no agent-prompt service does not list them",
+        "a call of one is the unknown-tool error",
+        "Use them only when `tools/list` shows them",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
+}
+
+#[test]
+fn the_rules_say_how_to_read_the_composed_prelude() {
+    // AP6 note: the prelude is `content[0]` byte for byte; later text items
+    // are notices or the project-claim resolution note.
+    let body = folded();
+    for needle in [
+        "returns the whole pattern: the contract, the disciplines the pattern composes, then the pattern",
+        "The prelude is the first text item, `content[0]`, or `structuredContent.text`",
+        "Never join all the text items",
+        "Later text items can be notices or a project-claim resolution note",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
+}
+
+#[test]
+fn the_rules_say_an_unknown_pattern_is_an_error_never_a_licence() {
+    let body = folded();
+    for needle in [
+        "UNRESOLVED_NAME",
+        "UNRESOLVED_DISCIPLINE",
+        "AMBIGUOUS_LEVEL",
+        "SEEDED_READ_ONLY",
+        "An unknown pattern is an error, never a licence for a bespoke prompt",
+        "do not write a dispatch prompt of your own in its place",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
+}
+
+#[test]
+fn the_rules_say_which_prompt_a_read_by_name_returns() {
+    // ADR-1618.
+    let body = folded();
+    for needle in [
+        "a read by name returns the first of the system, org, team and the user's own prompt that holds the name",
+        "a pattern when you give no `kind`",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
+}
+
+#[test]
+fn the_rules_say_who_writes_each_level_and_what_shadowed_means() {
+    // ADR-1618.
+    let body = folded();
+    for needle in [
+        "Only user-level prompts are written through these tools",
+        "System prompts change only with a new chart version",
+        "Org and team prompts change only through the organisation's Argo CD values",
+        "A user prompt whose name a system, org or team prompt holds is listed as shadowed and is never used",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
+}
+
+#[test]
+fn the_agent_prompt_paragraph_keeps_the_memory_tool_count() {
+    // The agent-prompt text must not add a `create_memory` mention.
+    let n = backticked(RULES_BODY)
+        .iter()
+        .filter(|s| **s == "create_memory")
+        .count();
+    assert_eq!(n, 2);
 }

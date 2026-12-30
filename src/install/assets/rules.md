@@ -54,7 +54,7 @@ No tool creates a project, so a project is never created automatically.
 
 **The tools.** The descriptions and argument schemas in the server's tool list
 are the authority; read them. Today the tools are task tools, one project
-tool, memory tools, wiki tools, block tools and agent-prompt tools, named here without the
+tool, memory tools, wiki tools, block tools, agent-prompt tools and adr tools, named here without the
 `mcp__yaadgaar__` prefix. The task tools come first:
 
 - `find_tasks` lists the project's tasks, oldest first (by `id`, a UUIDv7),
@@ -284,10 +284,29 @@ If an edit or a remove is refused because the version moved, the refusal can
 start with `VERSION_MISMATCH:`. Read the prompt again and retry once with the
 new version.
 
+**The adr tools.** An ADR is a durable decision record. The five adr tools are
+optional: a gateway with no adr module does not list them, and a call of one
+is the unknown-tool error. Use them only when `tools/list` shows them. The adr
+tools refuse every create until the estate cutover. Until then, the memory
+engine's `adr_add` stays the write path for ADRs: write a new ADR with it, not
+with the create tool below. `adr_add` is a tool of the yadgar memory engine,
+not of this server. Each adr tool has one job:
+
+- `create_adr` creates an ADR in this project. Until the estate cutover it is
+  refused.
+- `read_adr` reads one ADR whole, by its `id` or its per-project `number`.
+- `find_adrs` lists the ADRs you can read in this project, as rows with no
+  prose, one page at a time. With no `statuses`, it lists the proposed and
+  accepted ADRs.
+- `edit_adr` changes a proposed ADR that you own. It needs `expect_version`.
+- `transition_adr` moves a proposed ADR that you own to accepted or rejected.
+  It needs `expect_version`.
+
 **Capture routing.** The words "memorize", "remember", "record" and "forget"
 mean "put this where it belongs". Pick the destination by the kind of content:
 
-- a durable decision goes to the ADR tool create_adr;
+- a durable decision goes to the ADR tool create_adr after the estate
+  cutover, and to the memory engine's `adr_add` until then;
 - structure, conventions and how a mechanism works go to the wiki tools;
 - a working fact or gotcha goes to `create_memory`;
 - a reusable dispatch prompt goes to the agent-prompt tools;
@@ -305,4 +324,4 @@ or preference memories PRIVATE. Pass `visibility: "private"` when you create the
 memory; an edit cannot change it.
 
 This file describes the task, project, memory, wiki, block and agent-prompt tools of
-gateway version 0.23.2. The wiki tools are optional on the gateway. A newer gateway can serve more; its tool list is the authority.
+gateway version 0.23.2, and the adr tools of gateway version 0.24.10. The wiki and adr tools are optional on the gateway. A newer gateway can serve more; its tool list is the authority.

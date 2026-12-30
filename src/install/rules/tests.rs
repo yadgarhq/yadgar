@@ -26,6 +26,11 @@ use super::*;
 /// agent-prompt tools in `SERVED`'s order at gateway `b39867f` (agent-prompt
 /// AP6, gateway#287). They are OPTIONAL per deployment (ADR-1851): the fixture
 /// pins the prose to the names, and the prose says they may be absent.
+/// Adr stage S8 appends the five adr tools last, in `SERVED`'s order at
+/// gateway `ce73466` (adr S7, gateway#326, v0.24.10). They are OPTIONAL per
+/// deployment too (ADR-1851), and they refuse every create until the estate
+/// cutover (ADR-1651), so the prose keeps the engine's `adr_add` as the write
+/// path until then.
 ///
 /// Earlier source: `yadgarhq/gateway` `src/tools.rs` `SERVED` at `2b970b7`, and the
 /// `tools/list` measured on a VM against chart v0.24.17 on 2026-10-17
@@ -33,7 +38,7 @@ use super::*;
 /// `create_project` and v0.17.0 removed it again (ADR-1784 R4: only the
 /// `yaadgaar project create` command creates a project). When the gateway
 /// grows a tool, this list and `assets/rules.md` change together.
-const GATEWAY_TOOLS: [&str; 29] = [
+const GATEWAY_TOOLS: [&str; 34] = [
     "create_task",
     "read_task",
     "find_tasks",
@@ -63,6 +68,11 @@ const GATEWAY_TOOLS: [&str; 29] = [
     "find_wiki_page_versions",
     "edit_wiki_page",
     "remove_wiki_page",
+    "create_adr",
+    "read_adr",
+    "find_adrs",
+    "edit_adr",
+    "transition_adr",
 ];
 
 /// Every `backticked` span in *text*.
@@ -367,8 +377,8 @@ fn the_rules_teach_edit_task_patch_mode() {
         "`PATCH_NEW_SHA256_MISMATCH`",
         "`transition_task` can also return `VERSION_MISMATCH`",
         "`unspecified` means the prior status is unknown",
-        "This file describes the task, project, memory, wiki, block and agent-prompt tools of gateway version 0.23.2.",
-        "The wiki tools are optional",
+        "This file describes the task, project, memory, wiki, block and agent-prompt tools of gateway version 0.23.2, and the adr tools of gateway version 0.24.10.",
+        "The wiki and adr tools are optional",
     ] {
         assert!(body.contains(needle), "the rules never say: {needle}");
     }
@@ -761,7 +771,7 @@ fn the_rules_name_each_agent_prompt_tool_once_in_served_order() {
 
 #[test]
 fn the_agent_prompt_names_join_the_fixture_after_the_base_names() {
-    assert_eq!(GATEWAY_TOOLS.len(), 29);
+    assert_eq!(GATEWAY_TOOLS.len(), 34);
     assert_eq!(&GATEWAY_TOOLS[16..23], &AGENT_PROMPT_TOOLS[..]);
 }
 
@@ -864,7 +874,7 @@ fn the_rules_pin_the_agent_prompt_tool_details() {
         "A seeded prompt cannot be edited or removed. The refusal can start with `SEEDED_READ_ONLY:`, or it can be a plain refusal",
         "the refusal can start with `VERSION_MISMATCH:`",
         "The compose tool cannot choose a team: after `AMBIGUOUS_LEVEL:` from it, tell the person",
-        "Today the tools are task tools, one project tool, memory tools, wiki tools, block tools and agent-prompt tools",
+        "Today the tools are task tools, one project tool, memory tools, wiki tools, block tools, agent-prompt tools and adr tools",
     ] {
         assert!(body.contains(needle), "the rules never say: {needle}");
     }
@@ -881,8 +891,8 @@ const WIKI_TOOLS: [&str; 6] = [
 
 #[test]
 fn the_wiki_names_join_the_fixture_after_the_agent_prompt_names() {
-    assert_eq!(GATEWAY_TOOLS.len(), 29);
-    assert_eq!(&GATEWAY_TOOLS[23..], &WIKI_TOOLS[..]);
+    assert_eq!(GATEWAY_TOOLS.len(), 34);
+    assert_eq!(&GATEWAY_TOOLS[23..29], &WIKI_TOOLS[..]);
 }
 
 #[test]
@@ -937,4 +947,56 @@ fn the_rules_say_who_reads_a_new_wiki_page_and_refuse_secrets() {
     ] {
         assert!(body.contains(needle), "the rules never say: {needle}");
     }
+}
+
+const ADR_TOOLS: [&str; 5] = [
+    "create_adr",
+    "read_adr",
+    "find_adrs",
+    "edit_adr",
+    "transition_adr",
+];
+
+#[test]
+fn the_adr_names_join_the_fixture_after_the_wiki_names() {
+    // Adr stage S8: every name the fixture held at the base, then the five.
+    assert_eq!(GATEWAY_TOOLS.len(), 34);
+    assert_eq!(&GATEWAY_TOOLS[29..], &ADR_TOOLS[..]);
+}
+
+#[test]
+fn the_rules_name_each_adr_tool_once_in_served_order() {
+    // Adr stage S8: one name per tool, in backticks, in gateway S7's
+    // `SERVED` order.
+    let spans = backticked(RULES_BODY);
+    let mut last = 0;
+    for tool in ADR_TOOLS {
+        let n = spans.iter().filter(|s| **s == tool).count();
+        assert_eq!(n, 1, "`{tool}` appears {n} times in backticks, not once");
+        let at = RULES_BODY.find(&format!("`{tool}`")).unwrap();
+        assert!(at >= last, "`{tool}` is out of served order");
+        last = at;
+    }
+}
+
+#[test]
+fn the_rules_keep_adr_add_as_the_write_path_until_the_cutover() {
+    // ADR-1651: "Every agent session must switch to create_adr at the same
+    // moment, through the rules update." Until X3 step 4 (yaadgaar #751)
+    // flips this text, the adr tools refuse every create and the engine's
+    // `adr_add` stays the write path for ADRs.
+    let body = folded();
+    for needle in [
+        "The adr tools refuse every create until the estate cutover.",
+        "Until then, the memory engine's `adr_add` stays the write path for ADRs",
+        "a durable decision goes to the ADR tool create_adr after the estate cutover, and to the memory engine's `adr_add` until then;",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
+}
+
+#[test]
+fn the_rules_say_the_adr_tools_are_optional() {
+    let needle = "The five adr tools are optional: a gateway with no adr module does not list them, and a call of one is the unknown-tool error. Use them only when `tools/list` shows them.";
+    assert!(folded().contains(needle), "the rules never say: {needle}");
 }

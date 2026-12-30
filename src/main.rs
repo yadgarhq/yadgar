@@ -8,6 +8,7 @@
 //! no second copy to diverge from.
 
 mod admin;
+mod call;
 mod config;
 mod enrolment;
 mod expiry;
@@ -171,6 +172,9 @@ enum Command {
     /// (ADR-0959, ADR-0954). Never prints the credential itself.
     Whoami,
 
+    /// Send one tool call and print the tool's JSON answer (ADR-1648).
+    Call(call::Args),
+
     /// Create and manage your own projects (ADR-1784).
     Project {
         #[command(subcommand)]
@@ -313,6 +317,7 @@ async fn real_main() -> anyhow::Result<()> {
         Command::Hook { name } => hook::process::run(&name, || ()),
         Command::Admin { command } => Ok(admin::run(command).await?),
         Command::Whoami => Ok(whoami::run().await?),
+        Command::Call(args) => std::process::exit(call::run(args).await),
         Command::Project { command } => Ok(project::cli::run(command).await?),
         Command::Harness { command } => harness::run(command),
     }

@@ -20,8 +20,9 @@ use super::*;
 /// names, in that order): the five task tools, `list_projects`, and the five
 /// memory tools of memory stage M6. Block stage B7 appends the five block
 /// tools in `SERVED`'s order at gateway v0.23.0 (block B6, `212994a`). The
-/// wiki tools `SERVED` also holds at v0.23.0 are not here: the wiki stage of
-/// this client names them. Agent-prompt stage AP7 appends the seven
+/// wiki tools of ADR-1671 sit in `SERVED` between the memory and block names;
+/// wiki stage W7 appends them last here, in `SERVED`'s relative order. They
+/// are OPTIONAL per deployment until the wiki module is configured. Agent-prompt stage AP7 appends the seven
 /// agent-prompt tools in `SERVED`'s order at gateway `b39867f` (agent-prompt
 /// AP6, gateway#287). They are OPTIONAL per deployment (ADR-1851): the fixture
 /// pins the prose to the names, and the prose says they may be absent.
@@ -32,7 +33,7 @@ use super::*;
 /// `create_project` and v0.17.0 removed it again (ADR-1784 R4: only the
 /// `yaadgaar project create` command creates a project). When the gateway
 /// grows a tool, this list and `assets/rules.md` change together.
-const GATEWAY_TOOLS: [&str; 23] = [
+const GATEWAY_TOOLS: [&str; 29] = [
     "create_task",
     "read_task",
     "find_tasks",
@@ -56,6 +57,12 @@ const GATEWAY_TOOLS: [&str; 23] = [
     "edit_agent_prompt",
     "remove_agent_prompt",
     "compose_agent_prelude",
+    "create_wiki_page",
+    "read_wiki_page",
+    "find_wiki_pages",
+    "find_wiki_page_versions",
+    "edit_wiki_page",
+    "remove_wiki_page",
 ];
 
 /// Every `backticked` span in *text*.
@@ -360,8 +367,8 @@ fn the_rules_teach_edit_task_patch_mode() {
         "`PATCH_NEW_SHA256_MISMATCH`",
         "`transition_task` can also return `VERSION_MISMATCH`",
         "`unspecified` means the prior status is unknown",
-        "This file describes the task, project, memory, block and agent-prompt tools of gateway version 0.23.2.",
-        "That release also serves wiki tools that this file does not name yet.",
+        "This file describes the task, project, memory, wiki, block and agent-prompt tools of gateway version 0.23.2.",
+        "The wiki tools are optional",
     ] {
         assert!(body.contains(needle), "the rules never say: {needle}");
     }
@@ -669,7 +676,7 @@ fn the_rules_say_create_wiki_page_answers_queued_with_a_job_id_its_key_and_warni
     // yet (W7, yaadgaar 787, is not a gate under ADR-1804).
     let body = folded();
     for needle in [
-        "create_wiki_page always queues",
+        "the page create tool always queues",
         "answers `{\"queued\":true,\"job_id\",\"idempotency_key\"}`, as a queued memory create does, and adds `warnings` when the module sends any, such as for a page over 65,536 bytes",
         "The page has no id or version yet",
         "On a gateway with a queue, a failed queued page create arrives later as a `notice`, as a memory create's does",
@@ -681,13 +688,11 @@ fn the_rules_say_create_wiki_page_answers_queued_with_a_job_id_its_key_and_warni
 
 #[test]
 fn the_rules_name_create_wiki_page_once_and_never_in_backticks() {
-    // QU13: one name per tool, and no backticks until W7 serves the wiki
-    // names in `GATEWAY_TOOLS`.
+    // QU13 and W7: the create tool is named once, in backticks, in the wiki
+    // tool list; the queued-writes paragraph says "the page create".
     let spans = backticked(RULES_BODY);
-    assert!(
-        !spans.contains(&"create_wiki_page"),
-        "create_wiki_page is in backticks"
-    );
+    let n = spans.iter().filter(|s| **s == "create_wiki_page").count();
+    assert_eq!(n, 1, "`create_wiki_page` appears {n} times in backticks");
     let n = RULES_BODY.matches("create_wiki_page").count();
     assert_eq!(n, 1, "create_wiki_page appears {n} times, not 1");
 }
@@ -756,8 +761,8 @@ fn the_rules_name_each_agent_prompt_tool_once_in_served_order() {
 
 #[test]
 fn the_agent_prompt_names_join_the_fixture_after_the_base_names() {
-    assert_eq!(GATEWAY_TOOLS.len(), 23);
-    assert_eq!(&GATEWAY_TOOLS[16..], &AGENT_PROMPT_TOOLS[..]);
+    assert_eq!(GATEWAY_TOOLS.len(), 29);
+    assert_eq!(&GATEWAY_TOOLS[16..23], &AGENT_PROMPT_TOOLS[..]);
 }
 
 #[test]
@@ -859,7 +864,76 @@ fn the_rules_pin_the_agent_prompt_tool_details() {
         "A seeded prompt cannot be edited or removed. The refusal can start with `SEEDED_READ_ONLY:`, or it can be a plain refusal",
         "the refusal can start with `VERSION_MISMATCH:`",
         "The compose tool cannot choose a team: after `AMBIGUOUS_LEVEL:` from it, tell the person",
-        "Today the tools are task tools, one project tool, memory tools, block tools and agent-prompt tools",
+        "Today the tools are task tools, one project tool, memory tools, wiki tools, block tools and agent-prompt tools",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
+}
+
+const WIKI_TOOLS: [&str; 6] = [
+    "create_wiki_page",
+    "read_wiki_page",
+    "find_wiki_pages",
+    "find_wiki_page_versions",
+    "edit_wiki_page",
+    "remove_wiki_page",
+];
+
+#[test]
+fn the_wiki_names_join_the_fixture_after_the_agent_prompt_names() {
+    assert_eq!(GATEWAY_TOOLS.len(), 29);
+    assert_eq!(&GATEWAY_TOOLS[23..], &WIKI_TOOLS[..]);
+}
+
+#[test]
+fn the_rules_name_each_wiki_tool_once_in_served_order() {
+    // Wiki stage W7: one name per tool, in backticks, in gateway W6's
+    // `SERVED` order.
+    let spans = backticked(RULES_BODY);
+    let mut last = 0;
+    for tool in WIKI_TOOLS {
+        let n = spans.iter().filter(|s| **s == tool).count();
+        assert_eq!(n, 1, "`{tool}` appears {n} times in backticks, not once");
+        let at = RULES_BODY.find(&format!("`{tool}`")).unwrap();
+        assert!(at >= last, "`{tool}` is out of served order");
+        last = at;
+    }
+}
+
+#[test]
+fn the_rules_teach_the_wiki_edit_and_read_contract() {
+    let body = folded();
+    for needle in [
+        "`edit_wiki_page` changes a wiki page. It needs `expect_version`.",
+        "`patch` is a literal replace of every occurrence of `old` by `new`",
+        "refused unless `old` occurs exactly `expect_count` times",
+        "A read returns the whole body of a page",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
+}
+
+#[test]
+fn the_rules_say_which_wiki_write_answers_a_tag_status() {
+    let body = folded();
+    for needle in [
+        "A wiki edit that writes tags resolves each tag and answers its status",
+        "an unknown tag comes back PROPOSED",
+        "The queued page create answers no tag status",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
+}
+
+#[test]
+fn the_rules_say_who_reads_a_new_wiki_page_and_refuse_secrets() {
+    // ADR-1672.
+    let body = folded();
+    for needle in [
+        "In a project of an organisation, a new wiki page is readable by every team with access to the project unless you pass `visibility: \"private\"`",
+        "In any other project it is PRIVATE.",
+        "Mark personal or preference wiki pages PRIVATE.",
+        "A wiki write that carries a secret is refused with `SECRET_DETECTED`",
     ] {
         assert!(body.contains(needle), "the rules never say: {needle}");
     }

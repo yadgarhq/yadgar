@@ -54,7 +54,7 @@ No tool creates a project, so a project is never created automatically.
 
 **The tools.** The descriptions and argument schemas in the server's tool list
 are the authority; read them. Today the tools are task tools, one project
-tool, memory tools, block tools and agent-prompt tools, named here without the
+tool, memory tools, wiki tools, block tools and agent-prompt tools, named here without the
 `mcp__yaadgaar__` prefix. The task tools come first:
 
 - `find_tasks` lists the project's tasks, oldest first (by `id`, a UUIDv7),
@@ -145,7 +145,7 @@ was queued under. The memory has no id yet. A gateway with no queue stores the
 memory first and answers with its id. The tool description says which one you
 have.
 
-Where the gateway offers the wiki, create_wiki_page always queues. It
+Where the gateway offers the wiki, the page create tool always queues. It
 answers `{"queued":true,"job_id","idempotency_key"}`, as a queued memory
 create does, and adds `warnings` when the module sends any, such as for a page
 over 65,536 bytes. The page has no id or version yet. On a gateway with a
@@ -176,6 +176,38 @@ create it again under a new key, or update the record `target_urn` names; if you
 cannot fix it, tell the person. Use the same key also to repeat a write whose
 answer you did not receive. The same-key rule above covers a queued page
 create too.
+
+**The wiki tools.** A wiki page is curated, durable knowledge: a convention, a
+runbook, or how a mechanism works. The six wiki tools are optional: a gateway
+with no wiki module does not list them, and a call of one is refused. The
+wiki tools are optional until every deployment serves them. Use a wiki tool
+only when `tools/list` shows it. Each tool has one job:
+
+- `create_wiki_page` creates a page in this project. It always queues, as the
+  paragraph above says.
+- `read_wiki_page` reads pages by `id`, or many by `ids`. A read returns the
+  whole body of a page; give `version` to read an older version.
+- `find_wiki_pages` lists the pages you can see, oldest first, one page at a
+  time. Rows carry no content: read a page by id for its content.
+- `find_wiki_page_versions` lists the past versions of one page, newest first.
+- `edit_wiki_page` changes a wiki page. It needs `expect_version`. To change
+  part of the body, send `patch`: `patch` is a literal replace of every
+  occurrence of `old` by `new`, refused unless `old` occurs exactly
+  `expect_count` times. Send `patch` or `content`, never both.
+- `remove_wiki_page` removes a page. It needs `expect_version`. Only the owner
+  can remove a page, and the removal is soft.
+
+A wiki edit that writes tags resolves each tag and answers its status: an
+unknown tag comes back PROPOSED. The queued page create answers no tag status.
+On `VERSION_MISMATCH`, read the page again and retry once with the new version.
+
+**Wiki privacy.** In a project of an organisation, a new wiki page is readable
+by every team with access to the project unless you pass `visibility: "private"`.
+In any other project it is PRIVATE. Mark personal or preference wiki pages
+PRIVATE. A wiki write that carries a secret is refused with `SECRET_DETECTED`,
+or with `SECRET_SCAN_INCOMPLETE` when the scan cannot finish. Nothing is
+written. Take the secret out of the call, or tell the person. Do not resend
+the same call.
 
 **The block tools.** A block is a named piece of context, such as a standing
 instruction, that this client loads for you. Each tool has one job:
@@ -272,6 +304,5 @@ answers no tag status; an edit that writes tags answers each tag's status. Mark 
 or preference memories PRIVATE. Pass `visibility: "private"` when you create the
 memory; an edit cannot change it.
 
-This file describes the task, project, memory, block and agent-prompt tools of
-gateway version 0.23.2. That release also serves wiki tools that this file does not name
-yet. A newer gateway can serve more; its tool list is the authority.
+This file describes the task, project, memory, wiki, block and agent-prompt tools of
+gateway version 0.23.2. The wiki tools are optional on the gateway. A newer gateway can serve more; its tool list is the authority.

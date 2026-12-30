@@ -58,7 +58,7 @@ mod watch;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt as _, BufReader};
 
 use crate::config::Config;
-pub(crate) use oneshot::{CallFault, ToolCaller};
+pub(crate) use oneshot::{structured, CallFault, ToolCaller};
 pub(crate) use outcome::Outcome;
 
 use context::{Context, HEADER_INSTANCE, HEADER_PROJECT};

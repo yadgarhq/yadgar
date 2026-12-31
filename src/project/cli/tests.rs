@@ -319,6 +319,41 @@ async fn the_root_home_and_tmp_are_refused_before_any_call() {
 }
 
 #[tokio::test]
+async fn a_deleted_path_that_folds_to_the_root_or_home_is_still_refused() {
+    // The lexical fallback is reached only for a path that does not exist, and
+    // a `..` out of it names the root or `$HOME` exactly as before.
+    let f = Fixture::new("cli-create-guards-dotdot");
+    let home = f.folder("home");
+    for cwd in [
+        Path::new("/yadgar-no-such-dir/..").to_path_buf(),
+        home.join("no-such-dir/.."),
+    ] {
+        let message = refused(f.run(&cwd, &args(), &mut Scripted::none(), None).await.0);
+        assert!(message.contains("folder of its own"), "{message}");
+    }
+    assert_eq!(f.map_text(), None);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_dotdot_after_a_symlink_that_lands_on_home_is_refused() {
+    // `home/link/..` where `link` points elsewhere is NOT home; the folder it
+    // names is judged where the OS puts it, not where the text folds it.
+    let f = Fixture::new("cli-create-guards-link");
+    let home = f.folder("home");
+    let target = f.folder("x/y");
+    std::os::unix::fs::symlink(&target, home.join("link")).unwrap();
+    let cwd = home.join("link/../gone");
+    let (result, ..) = f.run(&cwd, &args(), &mut Scripted::none(), None).await;
+    // Not refused as home: it is `x/gone`, so the plan proceeds (to a
+    // connection failure here, since no gateway answers).
+    assert!(
+        !matches!(&result, Err(ProjectError::Refused(m)) if m.contains("home directory")),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_folder_inside_a_mapped_folder_is_refused_unless_nested() {
     let f = Fixture::new("cli-create-nested");
     let outer = f.folder("aws-work");
@@ -404,6 +439,62 @@ async fn a_name_mapped_between_plan_and_send_is_refused_inside_the_map_lock() {
         f.map_json()["folders"],
         serde_json::json!({first.display().to_string(): "local/notes"})
     );
+}
+
+#[tokio::test]
+async fn a_folder_mapped_inside_another_between_plan_and_send_is_refused_inside_the_map_lock() {
+    // The nested check runs in `plan`, outside the lock, so a stale plan must
+    // re-run it inside `map::update` (the N5 re-check covered the name only).
+    let f = Fixture::new("cli-create-stale-nested");
+    let outer = f.folder("a");
+    let inner = f.folder("a/b");
+    let stale_outer = planned(&f, &outer);
+    let stale_inner = planned(&f, &inner);
+    let (addr, _served) = crate::testserver::answer_each(vec![
+        ("200 OK", row("local/a", "local", "active", false)),
+        ("200 OK", row("local/b", "local", "active", false)),
+    ])
+    .await;
+
+    send_quietly(&f.conn(addr), &stale_outer, &f.config_dir)
+        .await
+        .unwrap();
+    let before = f.map_text();
+    let result = send_quietly(&f.conn(addr), &stale_inner, &f.config_dir).await;
+
+    let message = result.expect_err("the inner create loses").to_string();
+    assert!(message.contains("--nested"), "{message}");
+    assert_eq!(f.map_text(), before);
+    assert_eq!(
+        f.map_json()["folders"],
+        serde_json::json!({outer.display().to_string(): "local/a"})
+    );
+}
+
+#[tokio::test]
+async fn a_stale_nested_plan_made_with_the_nested_flag_still_maps() {
+    let f = Fixture::new("cli-create-stale-nested-ok");
+    let outer = f.folder("a");
+    let inner = f.folder("a/b");
+    let mut nested = args();
+    nested.nested = true;
+    let plan = create::plan(
+        &nested,
+        &f.place(&inner),
+        &f.config_dir,
+        &mut Scripted::none(),
+        &mut Vec::new(),
+    )
+    .unwrap();
+    f.mapped(&outer, "local/a");
+    let (addr, _served) =
+        crate::testserver::answer_once("200 OK", row("local/b", "local", "active", false)).await;
+
+    send_quietly(&f.conn(addr), &plan, &f.config_dir)
+        .await
+        .unwrap();
+
+    assert_eq!(f.map_json()["folders"].as_object().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -714,6 +805,7 @@ fn a_plan_is_decided_without_the_gateway() {
             display_name: None,
             join: false,
             mapped_before: false,
+            nested: false,
         }
     );
 }

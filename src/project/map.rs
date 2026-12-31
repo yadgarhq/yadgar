@@ -133,7 +133,15 @@ pub(crate) fn dropped_notice(map: &Map) -> String {
 /// WHOLE COMPONENTS ONLY: `/u/aws-work2` is not inside `/u/aws-work`.
 /// *cwd* must already be canonical, as the keys are.
 pub(crate) fn longest<'m>(map: &'m Map, cwd: &Path) -> Option<(&'m str, &'m str)> {
-    map.folders
+    longest_in(&map.folders, cwd)
+}
+
+/// [`longest`] over bare folder lines, as `update` hands them to its closure.
+pub(crate) fn longest_in<'m>(
+    folders: &'m BTreeMap<String, String>,
+    cwd: &Path,
+) -> Option<(&'m str, &'m str)> {
+    folders
         .iter()
         .filter(|(folder, _)| cwd.starts_with(Path::new(folder.as_str())))
         .max_by_key(|(folder, _)| Path::new(folder.as_str()).components().count())

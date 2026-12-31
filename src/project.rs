@@ -115,11 +115,17 @@ pub fn resolve(cwd: &Path, config_dir: &Path) -> Resolution {
 }
 
 /// *path* with symlinks resolved, or — when it cannot be, as for a deleted
-/// folder — normalised without touching the disk.
+/// folder — normalised without touching the disk beyond resolving what exists.
 ///
 /// The fallback drops `.` and a trailing `/`, folds `..`, and resolves the
 /// longest part that still exists, so a deleted folder under a symlinked
 /// parent still names the key stored while it existed (PX7 N4).
+///
+/// A `..` is NEVER folded past a symlink: the part before it is resolved
+/// first, so `link/../gone` names the parent of the link's TARGET, as the OS
+/// reads it. The topmost head (a drive root) is resolved too, so on Windows a
+/// missing child of `C:\` carries the same verbatim `\\?\C:\` prefix as the
+/// key of a folder that exists.
 pub(crate) fn canonical(path: &Path) -> PathBuf {
     if let Ok(resolved) = path.canonicalize() {
         return resolved;
@@ -129,6 +135,9 @@ pub(crate) fn canonical(path: &Path) -> PathBuf {
         match part {
             Component::CurDir => {}
             Component::ParentDir => {
+                if let Ok(resolved) = lexical.canonicalize() {
+                    lexical = resolved;
+                }
                 if !lexical.pop() && !lexical.has_root() {
                     lexical.push(part);
                 }
@@ -138,14 +147,17 @@ pub(crate) fn canonical(path: &Path) -> PathBuf {
     }
     let mut tail = Vec::new();
     let mut head = lexical.as_path();
-    while let Some(parent) = head.parent() {
+    loop {
         if let Ok(resolved) = head.canonicalize() {
             return tail.iter().rev().fold(resolved, |acc, name| acc.join(name));
         }
         if let Some(name) = head.file_name() {
             tail.push(name);
         }
-        head = parent;
+        match head.parent() {
+            Some(parent) => head = parent,
+            None => break,
+        }
     }
     lexical
 }

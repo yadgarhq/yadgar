@@ -45,7 +45,7 @@
 //! may do. What this module must never do is send a key it made up.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
 /// What resolution found for a directory.
@@ -114,9 +114,40 @@ pub fn resolve(cwd: &Path, config_dir: &Path) -> Resolution {
     }
 }
 
-/// *path* with symlinks resolved, or as given when it cannot be.
+/// *path* with symlinks resolved, or — when it cannot be, as for a deleted
+/// folder — normalised without touching the disk.
+///
+/// The fallback drops `.` and a trailing `/`, folds `..`, and resolves the
+/// longest part that still exists, so a deleted folder under a symlinked
+/// parent still names the key stored while it existed (PX7 N4).
 pub(crate) fn canonical(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+    if let Ok(resolved) = path.canonicalize() {
+        return resolved;
+    }
+    let mut lexical = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !lexical.pop() && !lexical.has_root() {
+                    lexical.push(part);
+                }
+            }
+            other => lexical.push(other),
+        }
+    }
+    let mut tail = Vec::new();
+    let mut head = lexical.as_path();
+    while let Some(parent) = head.parent() {
+        if let Ok(resolved) = head.canonicalize() {
+            return tail.iter().rev().fold(resolved, |acc, name| acc.join(name));
+        }
+        if let Some(name) = head.file_name() {
+            tail.push(name);
+        }
+        head = parent;
+    }
+    lexical
 }
 
 /// The key the MEMORY ENGINE mints for *cwd*: `.yadgar/project-id`, else the

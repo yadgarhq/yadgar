@@ -205,3 +205,37 @@ fn issue_enrolment_never_prints_the_token_unless_asked_where_to_put_it() {
     assert!(parse(&[&base[..], &["--out", "/tmp/t"]].concat()).is_ok());
     assert!(parse(&[&base[..], &["--out", "/tmp/t", "--stdout"]].concat()).is_err());
 }
+
+/// Every visible subcommand's one-line help, walked through clap.
+fn one_liners(cmd: &clap::Command, path: &str, out: &mut Vec<(String, String)>) {
+    for sub in cmd.get_subcommands().filter(|s| !s.is_hide_set()) {
+        let name = format!("{path} {}", sub.get_name());
+        out.push((
+            name.clone(),
+            sub.get_about().map(|a| a.to_string()).unwrap_or_default(),
+        ));
+        one_liners(sub, &name, out);
+    }
+}
+
+#[test]
+fn no_one_line_help_cites_an_adr_or_a_ledger_number() {
+    // A person reading `--help` cannot open the record; a citation there is
+    // noise, and belongs in a source comment (yaadgaar 700).
+    use clap::CommandFactory as _;
+    let mut lines = Vec::new();
+    one_liners(&Cli::command(), "yaadgaar", &mut lines);
+    assert!(lines.len() > 10, "the walk found {} commands", lines.len());
+    let cited = cites_a_record;
+    for (name, about) in &lines {
+        assert!(!cited(about), "{name}: {about}");
+    }
+}
+
+fn cites_a_record(text: &str) -> bool {
+    let after = |marker: &str| {
+        text.match_indices(marker)
+            .any(|(i, _)| text[i + marker.len()..].starts_with(|c: char| c.is_ascii_digit()))
+    };
+    after("ADR-") || after("ledger ") || after("(D")
+}

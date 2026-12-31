@@ -35,7 +35,11 @@ pub fn hook_name(mut args: impl Iterator<Item = std::ffi::OsString>) -> Option<S
     if args.next()? != "hook" {
         return None;
     }
-    Some(args.next()?.to_string_lossy().into_owned())
+    let name = args.next()?.to_string_lossy().into_owned();
+    // A FLAG IN THE NAME'S PLACE IS CLAP'S: `hook --help` is a person asking
+    // what this is. No handler is named `-…`, and treating it as one ran an
+    // unknown handler that allows, printing nothing and exiting 0.
+    (!name.starts_with('-')).then_some(name)
 }
 
 /// A DEBUG-BUILD FAULT for `tests/hook_exit.rs`: a panic in the hook's setup,
@@ -260,6 +264,8 @@ mod tests {
             name(&["yaadgaar", "hook", "task-update", "--help"]).as_deref(),
             Some("task-update")
         );
+        assert_eq!(name(&["yaadgaar", "hook", "--help"]), None);
+        assert_eq!(name(&["yaadgaar", "hook", "-h"]), None);
         assert_eq!(name(&["yaadgaar", "hook"]), None);
         assert_eq!(name(&["yaadgaar", "serve"]), None);
         assert_eq!(name(&["yaadgaar"]), None);

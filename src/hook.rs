@@ -46,6 +46,7 @@ use std::io::Read as _;
 
 use serde_json::Value;
 
+pub mod name;
 pub mod process;
 pub mod session_start;
 pub mod write_back;

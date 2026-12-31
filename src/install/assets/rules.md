@@ -93,7 +93,8 @@ tool, memory tools, wiki tools, block tools, agent-prompt tools and adr tools, n
   `patch.expect_new_sha256`, the SHA-256 of `new` as 64 lowercase hex
   characters. It must sit inside `patch`; it is refused at top level.
 - `transition_task` moves a task to another status: `open`, `in_progress`,
-  `blocked`, `done`, or `dropped`. It also takes `expect_version`. The answer
+  `blocked`, `done`, or `dropped`. Send that status as `to`. It also takes
+  `expect_version`, and the `id` or the `number` of the task. The answer
   carries `from`, the status the task had before the move. `unspecified`
   means the prior status is unknown.
 - `edit_task` and `transition_task` take no idempotency key. The gateway uses
@@ -126,12 +127,12 @@ files or advances is invisible to the next session.
 **The memory tools.** They hold working facts and gotchas that a later session
 needs. Each tool has one job:
 
-- `read_memory` reads one memory by id, or many.
+- `read_memory` reads one memory by `id`, or many by `ids`.
 - `find_memories` lists the memories you can see, oldest first, one page at a
   time. It takes only `page_size` and `page_token`. Rows carry no content: read
   a memory by id for its content.
-- `edit_memory` changes a memory. It needs `expect_version`.
-- `remove_memory` removes a memory. It needs `expect_version`. Only the owner
+- `edit_memory` changes a memory. It needs `id` and `expect_version`.
+- `remove_memory` removes a memory. It needs `id` and `expect_version`. Only the owner
   can remove a memory, and the removal is soft.
 - The tool that stores a new memory is named in the capture-routing list below.
 
@@ -183,18 +184,18 @@ with no wiki module does not list them, and a call of one is refused. The
 wiki tools are optional until every deployment serves them. Use a wiki tool
 only when `tools/list` shows it. Each tool has one job:
 
-- `create_wiki_page` creates a page in this project. It always queues, as the
-  paragraph above says.
+- `create_wiki_page` creates a page in this project. It needs `title` and
+  `content`. It always queues, as the paragraph above says.
 - `read_wiki_page` reads pages by `id`, or many by `ids`. A read returns the
   whole body of a page; give `version` to read an older version.
 - `find_wiki_pages` lists the pages you can see, oldest first, one page at a
   time. Rows carry no content: read a page by id for its content.
-- `find_wiki_page_versions` lists the past versions of one page, newest first.
-- `edit_wiki_page` changes a wiki page. It needs `expect_version`. To change
+- `find_wiki_page_versions` lists the past versions of one page, by its `id`, newest first.
+- `edit_wiki_page` changes a wiki page. It needs `id` and `expect_version`. To change
   part of the body, send `patch`: `patch` is a literal replace of every
   occurrence of `old` by `new`, refused unless `old` occurs exactly
   `expect_count` times. Send `patch` or `content`, never both.
-- `remove_wiki_page` removes a page. It needs `expect_version`. Only the owner
+- `remove_wiki_page` removes a page. It needs `id` and `expect_version`. Only the owner
   can remove a page, and the removal is soft.
 
 A wiki edit that writes tags resolves each tag and answers its status: an
@@ -212,15 +213,15 @@ the same call.
 **The block tools.** A block is a named piece of context, such as a standing
 instruction, that this client loads for you. Each tool has one job:
 
-- `create_block` creates a block in this project. It is yours.
+- `create_block` creates a block in this project. It needs `name` and `content`. It is yours.
 - `read_blocks` reads the resolved set for this project, each block whole:
   SYSTEM first, then ORG, TEAM and USER. It takes no arguments.
 - `find_blocks` lists your own blocks in every project and marks the shadowed
   ones (a higher level holds the name). It also lists the TEAM, ORG and SYSTEM
   blocks you can see. Rows carry no content.
 - `edit_block` replaces the whole content of a block, or its byte cap; there is
-  no partial edit. It needs `expect_version`.
-- `remove_block` removes a block. It needs `expect_version`.
+  no partial edit. It needs `id` and `expect_version`.
+- `remove_block` removes a block. It needs `id` and `expect_version`.
 
 A block is injected at the start of every session, after the task list. A
 block is at most its byte cap. A block over its byte cap, or over the
@@ -292,15 +293,18 @@ engine's `adr_add` stays the write path for ADRs: write a new ADR with it, not
 with the create tool below. `adr_add` is a tool of the yadgar memory engine,
 not of this server. Each adr tool has one job:
 
-- `create_adr` creates an ADR in this project. Until the estate cutover it is
-  refused.
+- `create_adr` creates an ADR in this project. It needs `title`, `status`,
+  `decided_on`, `context`, `decision`, `rationale`, `consequences` and
+  `revisit_trigger`. Until the estate cutover it is refused.
 - `read_adr` reads one ADR whole, by its `id` or its per-project `number`.
 - `find_adrs` lists the ADRs you can read in this project, as rows with no
   prose, one page at a time. With no `statuses`, it lists the proposed and
   accepted ADRs.
-- `edit_adr` changes a proposed ADR that you own. It needs `expect_version`.
+- `edit_adr` changes a proposed ADR that you own. It needs `expect_version`, and the
+  `id` or the `number` of the ADR.
 - `transition_adr` moves a proposed ADR that you own to accepted or rejected.
-  It needs `expect_version`.
+  Send that status as `to`. It needs `expect_version`, and the `id` or the
+  `number` of the ADR.
 
 **Capture routing.** The words "memorize", "remember", "record" and "forget"
 mean "put this where it belongs". Pick the destination by the kind of content:
@@ -308,7 +312,7 @@ mean "put this where it belongs". Pick the destination by the kind of content:
 - a durable decision goes to the ADR tool create_adr after the estate
   cutover, and to the memory engine's `adr_add` until then;
 - structure, conventions and how a mechanism works go to the wiki tools;
-- a working fact or gotcha goes to `create_memory`;
+- a working fact or gotcha goes to `create_memory`, which needs `content`;
 - a reusable dispatch prompt goes to the agent-prompt tools;
 - deferred work goes to `create_task`;
 - forget goes to the matching remove tool, for example the one for

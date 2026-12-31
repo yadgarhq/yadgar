@@ -83,12 +83,26 @@ pub(super) fn rejected_error(
     id: &Value,
     status: reqwest::StatusCode,
     detail: Option<&str>,
+    reason: Option<&str>,
     unsent_project: Option<&str>,
 ) -> String {
     let credential_was_refused = matches!(
         status,
         reqwest::StatusCode::UNAUTHORIZED | reqwest::StatusCode::FORBIDDEN
     );
+    // A PROJECT_* reason on a 401 or 403 is the gateway refusing the PROJECT
+    // for a credential it accepted (task 635): logging in again changes
+    // nothing, so the text must not say the credential was wrong. It keys on
+    // the reason TOKEN, never on the sentence beside it.
+    if let Some(reason) = reason.filter(|r| credential_was_refused && is_project_reason(r)) {
+        let message = match detail {
+            Some(detail) => {
+                format!("yadgar gateway refused the project ({status}): {detail} (reason {reason})")
+            }
+            None => format!("yadgar gateway refused the project ({status}) (reason {reason})"),
+        };
+        return error_reply(id, &message);
+    }
     let message = match (credential_was_refused, detail) {
         (true, Some(detail)) => {
             format!("yadgar gateway rejected the credential ({status}): {detail}")
@@ -104,6 +118,22 @@ pub(super) fn rejected_error(
             Some(reason) => format!("{message} — {reason}"),
             None => message,
         };
+    error_reply(id, &message)
+}
+
+/// A reason token the gateway sends for a project it refused: `PROJECT_`, then
+/// upper-case letters, digits and underscores only, so the token is safe to
+/// print.
+fn is_project_reason(reason: &str) -> bool {
+    reason.strip_prefix("PROJECT_").is_some_and(|rest| {
+        !rest.is_empty()
+            && rest
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    })
+}
+
+fn error_reply(id: &Value, message: &str) -> String {
     serde_json::json!({
         "jsonrpc": "2.0",
         "id": id,

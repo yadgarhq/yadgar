@@ -324,7 +324,7 @@ fn respond(
                         }
                         None => {
                             let note = unsent_project.or(create_hint(reason.as_deref()));
-                            rejected_error(id, status, detail.as_deref(), note)
+                            rejected_error(id, status, detail.as_deref(), reason.as_deref(), note)
                         }
                     }
                 }

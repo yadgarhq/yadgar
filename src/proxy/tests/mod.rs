@@ -6,6 +6,9 @@ use serde_json::json;
 /// The identity and context headers, asserted on the wire (ADR-0511).
 mod identity;
 
+/// A refusal for the project is not a refusal of the credential.
+mod project_refusal;
+
 /// What terminates at this client rather than at the gateway.
 mod session;
 
@@ -499,6 +502,7 @@ fn a_refusal_that_came_with_a_reason_does_not_also_guess() {
         &json!(1),
         reqwest::StatusCode::UNAUTHORIZED,
         Some("request is missing the X-Yadgar-User header, which identifies the caller"),
+        None,
         None,
     );
     let v: serde_json::Value = serde_json::from_str(&out).unwrap();

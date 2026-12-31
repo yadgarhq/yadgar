@@ -391,6 +391,7 @@ fn only_a_4xx_that_is_not_a_refused_credential_carries_the_project_note() {
             &serde_json::json!(1),
             status,
             Some("the gateway's own reason"),
+            None,
             Some(reason),
         );
         let v: serde_json::Value = serde_json::from_str(&out).unwrap();

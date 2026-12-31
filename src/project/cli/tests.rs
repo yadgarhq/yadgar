@@ -349,6 +349,88 @@ fn clashing(label: &str) -> (Fixture, PathBuf, PathBuf) {
     (f, old, notes)
 }
 
+/// Plan *folder* now, against the map as it is now.
+fn planned(f: &Fixture, folder: &Path) -> Plan {
+    create::plan(
+        &args(),
+        &f.place(folder),
+        &f.config_dir,
+        &mut Scripted::none(),
+        &mut Vec::new(),
+    )
+    .expect("a plan")
+}
+
+async fn send_quietly(conn: &Conn, plan: &Plan, dir: &Path) -> Result<(), ProjectError> {
+    create::send(conn, plan, dir, &mut Vec::new(), &mut Vec::new()).await
+}
+
+#[tokio::test]
+async fn a_name_mapped_between_plan_and_send_is_refused_inside_the_map_lock() {
+    // PX7 N5: `plan` reads the map outside the lock, so a stale plan must be
+    // re-checked inside `map::update`.
+    let f = Fixture::new("cli-create-stale-plan");
+    let first = f.folder("a/notes");
+    let second = f.folder("b/notes");
+    let stale_first = planned(&f, &first);
+    let stale_second = planned(&f, &second);
+    let (addr, _served) = crate::testserver::answer_each(vec![
+        ("200 OK", row("local/notes", "local", "active", false)),
+        ("200 OK", row("local/notes", "local", "active", true)),
+    ])
+    .await;
+
+    create::send(
+        &f.conn(addr),
+        &stale_first,
+        &f.config_dir,
+        &mut Vec::new(),
+        &mut Vec::new(),
+    )
+    .await
+    .unwrap();
+    let result = create::send(
+        &f.conn(addr),
+        &stale_second,
+        &f.config_dir,
+        &mut Vec::new(),
+        &mut Vec::new(),
+    )
+    .await;
+
+    let message = result.expect_err("the second create loses").to_string();
+    assert!(message.contains("--join"), "{message}");
+    assert_eq!(
+        f.map_json()["folders"],
+        serde_json::json!({first.display().to_string(): "local/notes"})
+    );
+}
+
+#[tokio::test]
+async fn two_concurrent_creates_of_one_name_map_it_once() {
+    let f = Fixture::new("cli-create-concurrent");
+    let first = f.folder("a/notes");
+    let second = f.folder("b/notes");
+    let plans = [planned(&f, &first), planned(&f, &second)];
+    let (addr, _served) = crate::testserver::answer_each(vec![
+        ("200 OK", row("local/notes", "local", "active", false)),
+        ("200 OK", row("local/notes", "local", "active", true)),
+    ])
+    .await;
+    let conn = f.conn(addr);
+    let (a, b) = tokio::join!(
+        send_quietly(&conn, &plans[0], &f.config_dir),
+        send_quietly(&conn, &plans[1], &f.config_dir)
+    );
+
+    assert_eq!(
+        [a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(),
+        1,
+        "exactly one create maps the name: {a:?} / {b:?}"
+    );
+    assert_eq!(f.map_json()["folders"].as_object().unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn a_clash_without_a_terminal_prints_both_paths_and_the_advice_and_posts_nothing() {
     let (f, old, notes) = clashing("cli-create-clash-none");

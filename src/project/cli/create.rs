@@ -379,14 +379,32 @@ pub(in crate::project) async fn send(
         } => {
             let row =
                 gateway::post(conn, "project/create", &body("local", name, display_name)).await?;
-            let ((), _) = map::update(dir, |folders| {
+            // `plan` read the map outside this lock, so the clash it checked
+            // can be stale: re-check it here, against the map as it is now
+            // (PX7 N5). The create above is idempotent, so a refusal leaves
+            // the project in place and the map untouched.
+            let (clashed, _) = map::update(dir, |folders| {
                 if *join {
                     folders
                         .retain(|folder, mapped| folder == path || !same_name(mapped, &row.name));
+                } else if let Some(other) = folders.iter().find(|(folder, mapped)| {
+                    folder.as_str() != path && same_name(mapped, &row.name)
+                }) {
+                    return Some(other.0.clone());
                 }
                 folders.insert(path.clone(), row.name.clone());
+                None
             })
             .map_err(ProjectError::Map)?;
+            if let Some(other) = clashed {
+                return Err(ProjectError::Map(format!(
+                    "`{}` was mapped to {} while this ran, so {} is not mapped. Run again \
+                     with `--join` to move the name here, or `--name <other>`",
+                    printable(&row.name),
+                    printable(&other),
+                    printable(path)
+                )));
+            }
             let verb = match (row.existed == Some(true), *mapped_before) {
                 (true, false) => "joined",
                 (true, true) => "exists",

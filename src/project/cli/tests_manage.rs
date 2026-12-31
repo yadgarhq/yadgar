@@ -144,6 +144,47 @@ fn forget_removes_only_that_line_and_sends_nothing() {
 }
 
 #[test]
+fn forget_of_a_deleted_folder_matches_the_stored_key_after_lexical_normalising() {
+    // `canonicalize` fails on a deleted folder; the raw joined path then
+    // carried `..` or a trailing `/` and missed the stored key (PX7 N4).
+    for (label, spelled) in [
+        ("cli-forget-gone-slash", "notes/"),
+        ("cli-forget-gone-dotdot", "other/../notes"),
+        ("cli-forget-gone-dot", "./notes"),
+    ] {
+        let f = Fixture::new(label);
+        let notes = f.folder("notes");
+        f.mapped(&notes, "local/notes");
+        std::fs::remove_dir_all(&notes).unwrap();
+
+        let (result, out, _) = forget(&f, &f.root.join(spelled));
+
+        result.unwrap_or_else(|e| panic!("{spelled}: {e}"));
+        assert!(out.contains("local/notes"), "{spelled}: {out}");
+        assert_eq!(
+            f.map_json(),
+            serde_json::json!({"version": 2, "folders": {}}),
+            "{spelled}"
+        );
+    }
+}
+
+#[test]
+fn forget_of_a_deleted_folder_under_a_symlinked_parent_matches_the_canonical_key() {
+    let f = Fixture::new("cli-forget-gone-link");
+    let real = f.folder("real");
+    let notes = real.join("notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    f.mapped(&notes, "local/notes");
+    std::os::unix::fs::symlink(&real, f.root.join("link")).unwrap();
+    std::fs::remove_dir_all(&notes).unwrap();
+
+    let (result, _, _) = forget(&f, &f.root.join("link/notes"));
+
+    result.unwrap();
+}
+
+#[test]
 fn forget_of_an_unmapped_folder_fails() {
     let f = Fixture::new("cli-forget-none");
     let notes = f.folder("notes");

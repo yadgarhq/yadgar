@@ -169,6 +169,7 @@ fn forget_of_a_deleted_folder_matches_the_stored_key_after_lexical_normalising()
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn forget_of_a_deleted_folder_under_a_symlinked_parent_matches_the_canonical_key() {
     let f = Fixture::new("cli-forget-gone-link");

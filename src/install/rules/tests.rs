@@ -596,8 +596,8 @@ fn the_rules_say_what_find_memories_does_and_what_the_memory_tools_need() {
         "`find_memories` lists the memories you can see, oldest first, one page at a time.",
         "It takes only `page_size` and `page_token`.",
         "Rows carry no content: read a memory by id for its content.",
-        "`edit_memory` changes a memory. It needs `expect_version`.",
-        "`remove_memory` removes a memory. It needs `expect_version`.",
+        "`edit_memory` changes a memory. It needs `id` and `expect_version`.",
+        "`remove_memory` removes a memory. It needs `id` and `expect_version`.",
         "Only the owner can remove a memory, and the removal is soft.",
         "`SECRET_DETECTED`",
         "`SECRET_SCAN_INCOMPLETE`",
@@ -914,7 +914,7 @@ fn the_rules_name_each_wiki_tool_once_in_served_order() {
 fn the_rules_teach_the_wiki_edit_and_read_contract() {
     let body = folded();
     for needle in [
-        "`edit_wiki_page` changes a wiki page. It needs `expect_version`.",
+        "`edit_wiki_page` changes a wiki page. It needs `id` and `expect_version`.",
         "`patch` is a literal replace of every occurrence of `old` by `new`",
         "refused unless `old` occurs exactly `expect_count` times",
         "A read returns the whole body of a page",
@@ -1026,4 +1026,126 @@ fn the_rules_define_the_yask_trigger_word() {
     // so the not-served scans above keep covering every served verb.
     let spans = backticked(RULES_BODY);
     assert!(!spans.contains(&"recall") && !spans.contains(&"ask"));
+}
+
+/// The arguments each tool needs, as the gateway's `inputSchema` says. A TEST
+/// FIXTURE like `GATEWAY_TOOLS`. Yaadgaar 710: a deferred tool has no schema in
+/// the prompt, so the agent builds its first call from the rules prose alone,
+/// and a missing name (`to` on `transition_task`) is guessed wrong.
+///
+/// Source: `yadgarhq/gateway` `src/tools/` at `9b275e7`. Each entry lists the
+/// schema's `required` names, and BOTH names of an `id`-or-`number` (or
+/// `id`-or-`ids`, `id`-or-`name`) pair, because the schema marks neither as
+/// required and the call fails when neither is sent.
+/// - task: `task.rs:113` (transition `to`, `expect_version`), `change.rs:399`
+///   (edit `expect_version`), `create.rs:175` (`title`), `task.rs:49-50` (read).
+/// - memory: `memory/schema.rs:166` (`content`), `:221`, `:234` (`id`,
+///   `expect_version`); `:175-176` (read `id` or `ids`).
+/// - block: `block/schema.rs:91` (`name`, `content`), `:124`, `:133`.
+/// - agent prompt: `agent_prompt/schema.rs:130` (create), `:200` (`pattern`),
+///   the `object(.., &["id", ..])` calls for versions, edit and remove, and
+///   read's `id` or `name`.
+/// - wiki: `wiki/schema.rs:168` (`title`, `content`), `:213`, `:261`, `:270`;
+///   read's `id` or `ids` at `:173-190`.
+/// - adr: `adr/schema.rs:144` (the eight create names), `:93-104` (`id` or
+///   `number`), `:190` (edit), `:202` (transition `to`, `expect_version`).
+const REQUIRED_ARGS: [(&str, &[&str]); 29] = [
+    ("create_task", &["title"]),
+    ("read_task", &["id", "number"]),
+    ("edit_task", &["id", "number", "expect_version"]),
+    ("transition_task", &["id", "number", "expect_version", "to"]),
+    ("create_memory", &["content"]),
+    ("read_memory", &["id", "ids"]),
+    ("edit_memory", &["id", "expect_version"]),
+    ("remove_memory", &["id", "expect_version"]),
+    ("create_block", &["name", "content"]),
+    ("edit_block", &["id", "expect_version"]),
+    ("remove_block", &["id", "expect_version"]),
+    (
+        "create_agent_prompt",
+        &["kind", "name", "purpose", "content"],
+    ),
+    ("read_agent_prompt", &["id", "name"]),
+    ("find_agent_prompt_versions", &["id"]),
+    ("edit_agent_prompt", &["id", "expect_version"]),
+    ("remove_agent_prompt", &["id", "expect_version"]),
+    ("compose_agent_prelude", &["pattern"]),
+    ("create_wiki_page", &["title", "content"]),
+    ("read_wiki_page", &["id", "ids"]),
+    ("find_wiki_page_versions", &["id"]),
+    ("edit_wiki_page", &["id", "expect_version"]),
+    ("remove_wiki_page", &["id", "expect_version"]),
+    (
+        "create_adr",
+        &[
+            "title",
+            "status",
+            "decided_on",
+            "context",
+            "decision",
+            "rationale",
+            "consequences",
+            "revisit_trigger",
+        ],
+    ),
+    ("read_adr", &["id", "number"]),
+    ("edit_adr", &["id", "number", "expect_version"]),
+    ("transition_adr", &["id", "number", "expect_version", "to"]),
+    ("find_tasks", &[]),
+    ("find_memories", &[]),
+    ("list_projects", &[]),
+];
+
+/// The rules split into units: a blank line or a line that starts a `- `
+/// bullet opens a new unit. A name and its argument must sit in one unit.
+fn units() -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut fresh = true;
+    for line in RULES_BODY.lines() {
+        if line.trim().is_empty() {
+            fresh = true;
+            continue;
+        }
+        if fresh || line.starts_with("- ") {
+            out.push(String::new());
+        }
+        fresh = false;
+        let last = out.last_mut().expect("a unit is open");
+        last.push_str(line);
+        last.push(' ');
+    }
+    out
+}
+
+#[test]
+fn the_rules_name_the_required_arguments_of_every_tool_they_describe() {
+    let units = units();
+    for (tool, args) in REQUIRED_ARGS {
+        for arg in args {
+            let needle = format!("`{arg}`");
+            assert!(
+                units
+                    .iter()
+                    .any(|u| u.contains(tool) && u.contains(&needle)),
+                "no unit names `{tool}` together with its argument `{arg}`"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_required_argument_fixture_names_only_served_tools() {
+    for (tool, _) in REQUIRED_ARGS {
+        assert!(GATEWAY_TOOLS.contains(&tool), "{tool} is not served");
+    }
+}
+
+#[test]
+fn the_rules_list_every_status_transition_task_accepts() {
+    let flat = folded();
+    let at = flat.find("`transition_task` moves").expect("no bullet");
+    let bullet = &flat[at..at + 400];
+    for status in ["open", "in_progress", "blocked", "done", "dropped"] {
+        assert!(bullet.contains(&format!("`{status}`")), "{bullet}");
+    }
 }

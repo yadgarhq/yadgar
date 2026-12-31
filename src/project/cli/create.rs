@@ -11,6 +11,10 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+#[path = "names.rs"]
+mod names;
+
+use self::names::{folder_name, local_name};
 use super::gateway::{self, Row};
 use super::{load_map, same_name, Conn, Place, ProjectError};
 use crate::printable::printable;
@@ -42,6 +46,8 @@ pub(in crate::project) enum Plan {
         join: bool,
         /// Whether a line on this machine named *name* before.
         mapped_before: bool,
+        /// `--nested`: the folder may sit inside a mapped one.
+        nested: bool,
     },
 }
 
@@ -187,6 +193,7 @@ fn folder(
         display_name: args.display_name.clone(),
         join,
         mapped_before,
+        nested: args.nested,
     })
 }
 
@@ -270,69 +277,6 @@ fn clash(
     }
 }
 
-/// The name of a plain folder: `local/<folder name, lowercased>`, refused
-/// with a suggested `--name` when that is not one legal segment (OQ9).
-fn folder_name(path: &Path) -> Result<String, ProjectError> {
-    let raw = path
-        .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let segment = raw.to_lowercase();
-    if legal(&segment) {
-        return Ok(format!("local/{segment}"));
-    }
-    Err(ProjectError::Refused(format!(
-        "the folder name `{}` is not a legal project name (one segment of a-z, 0-9, \
-         `.`, `_` and `-`); run again with {}",
-        printable(&raw),
-        suggestion(&raw)
-    )))
-}
-
-/// A `--name`, as `<segment>` or `local/<segment>`.
-fn local_name(given: &str) -> Result<String, ProjectError> {
-    let lowered = given.trim().to_lowercase();
-    let segment = lowered.strip_prefix("local/").unwrap_or(&lowered);
-    if legal(segment) {
-        return Ok(format!("local/{segment}"));
-    }
-    Err(ProjectError::Refused(format!(
-        "`{}` is not a legal project name (one segment of a-z, 0-9, `.`, `_` and `-`); \
-         run again with {}",
-        printable(given),
-        suggestion(segment)
-    )))
-}
-
-/// One legal name segment: `[a-z0-9._-]+`, neither `.` nor `..`.
-fn legal(segment: &str) -> bool {
-    !segment.is_empty()
-        && segment != "."
-        && segment != ".."
-        && segment
-            .chars()
-            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-'))
-}
-
-/// `--name <s>`: *raw* lowercased, each run of illegal characters one `-`,
-/// leading and trailing `-` trimmed (`My Notes` gives `my-notes`).
-fn suggestion(raw: &str) -> String {
-    let mut out = String::new();
-    for c in raw.to_lowercase().chars() {
-        if c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '.' | '_' | '-') {
-            out.push(c);
-        } else if !out.ends_with('-') {
-            out.push('-');
-        }
-    }
-    let out = out.trim_matches('-');
-    if legal(out) {
-        format!("`--name {out}`")
-    } else {
-        "`--name <name>`".to_string()
-    }
-}
-
 /// Post the plan, then map a folder and say what happened.
 pub(in crate::project) async fn send(
     conn: &Conn,
@@ -376,6 +320,7 @@ pub(in crate::project) async fn send(
             display_name,
             join,
             mapped_before,
+            nested,
         } => {
             let row =
                 gateway::post(conn, "project/create", &body("local", name, display_name)).await?;
@@ -384,26 +329,48 @@ pub(in crate::project) async fn send(
             // (PX7 N5). The create above is idempotent, so a refusal leaves
             // the project in place and the map untouched.
             let (clashed, _) = map::update(dir, |folders| {
+                // The nested check ran in `plan`, outside this lock too.
+                if !*nested {
+                    if let Some((outer, name)) = map::longest_in(folders, Path::new(path)) {
+                        if outer != path {
+                            return Some(Clash::Inside(outer.to_string(), name.to_string()));
+                        }
+                    }
+                }
                 if *join {
                     folders
                         .retain(|folder, mapped| folder == path || !same_name(mapped, &row.name));
                 } else if let Some(other) = folders.iter().find(|(folder, mapped)| {
                     folder.as_str() != path && same_name(mapped, &row.name)
                 }) {
-                    return Some(other.0.clone());
+                    return Some(Clash::Name(other.0.clone()));
                 }
                 folders.insert(path.clone(), row.name.clone());
                 None
             })
             .map_err(ProjectError::Map)?;
-            if let Some(other) = clashed {
-                return Err(ProjectError::Map(format!(
-                    "`{}` was mapped to {} while this ran, so {} is not mapped. Run again \
-                     with `--join` to move the name here, or `--name <other>`",
-                    printable(&row.name),
-                    printable(&other),
-                    printable(path)
-                )));
+            match clashed {
+                Some(Clash::Name(other)) => {
+                    return Err(ProjectError::Map(format!(
+                        "`{}` was mapped to {} while this ran, so {} is not mapped. Run \
+                         again with `--join` to move the name here, or `--name <other>`",
+                        printable(&row.name),
+                        printable(&other),
+                        printable(path)
+                    )));
+                }
+                Some(Clash::Inside(outer, name)) => {
+                    return Err(ProjectError::Map(format!(
+                        "{} is inside {}, which was mapped to `{}` while this ran, so {} is \
+                         not mapped; run `yaadgaar project create --nested` to give it a \
+                         project of its own",
+                        printable(path),
+                        printable(&outer),
+                        printable(&name),
+                        printable(path)
+                    )));
+                }
+                None => {}
             }
             let verb = match (row.existed == Some(true), *mapped_before) {
                 (true, false) => "joined",
@@ -420,6 +387,14 @@ pub(in crate::project) async fn send(
             report(&row, out, err)
         }
     }
+}
+
+/// Why the in-lock re-check refused.
+enum Clash {
+    /// Another folder is mapped to the name.
+    Name(String),
+    /// An outer folder is mapped: its path and name.
+    Inside(String, String),
 }
 
 /// The store's R2 refusal token.

@@ -967,3 +967,29 @@ fn an_unknown_uid_makes_a_present_marker_unreadable() {
     assert_eq!(marker_as(&bare, None), Marker::Absent);
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[cfg(windows)]
+#[test]
+fn a_missing_folder_directly_under_a_drive_root_keys_like_an_existing_one() {
+    // `canonicalize` of an existing folder answers the verbatim `\\?\C:\..`
+    // form; the fallback must reach the same form for a missing child of the
+    // drive root, or forget and the home guard compare unlike spellings.
+    let here = std::env::current_dir().unwrap();
+    let mut root = PathBuf::new();
+    for part in here.components().take(2) {
+        root.push(part);
+    }
+    let missing = root.join("yadgar-no-such-folder-1484");
+    assert!(!missing.exists());
+    assert_eq!(
+        canonical(&missing),
+        root.canonicalize()
+            .unwrap()
+            .join("yadgar-no-such-folder-1484")
+    );
+    assert!(
+        canonical(&missing).starts_with(root.canonicalize().unwrap()),
+        "{}",
+        canonical(&missing).display()
+    );
+}

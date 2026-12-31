@@ -185,6 +185,32 @@ fn forget_of_a_deleted_folder_under_a_symlinked_parent_matches_the_canonical_key
     result.unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn forget_never_folds_dotdot_past_a_symlink() {
+    // `link/../gone` means `<link target's parent>/gone` to the OS. Folding
+    // the `..` lexically named `<root>/gone` and removed ITS line instead.
+    let f = Fixture::new("cli-forget-dotdot-link");
+    let target = f.folder("x/y");
+    std::os::unix::fs::symlink(&target, f.root.join("link")).unwrap();
+    let gone = f.root.join("gone");
+    f.mapped(&gone, "local/gone");
+    let before = f.map_text();
+
+    let (result, out, _) = forget(&f, &f.root.join("link/../gone"));
+
+    let message = result.expect_err("a different folder").to_string();
+    assert!(message.contains("no map line"), "{message}");
+    assert_eq!(out, "");
+    assert_eq!(f.map_text(), before);
+    // The OS meaning, `<root>/x/gone`, is the folder that IS named.
+    let other = f.root.join("x/gone");
+    f.mapped(&other, "local/other");
+    let (result, out, _) = forget(&f, &f.root.join("link/../gone"));
+    result.unwrap();
+    assert!(out.contains("local/other"), "{out}");
+}
+
 #[test]
 fn forget_of_an_unmapped_folder_fails() {
     let f = Fixture::new("cli-forget-none");

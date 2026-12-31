@@ -472,18 +472,20 @@ async fn an_unregistered_project_refusal_names_project_create() {
         let v: serde_json::Value = serde_json::from_str(&reply).unwrap();
         v["error"]["message"].as_str().unwrap().to_string()
     }
-    for reason in [
-        "PROJECT_UNREGISTERED_PERSONAL",
-        "PROJECT_UNREGISTERED_ORG",
-        "PROJECT_UNRESOLVABLE",
-    ] {
-        let message = message_for(reason).await;
-        assert!(message.contains("no such project"), "{message}");
-        assert!(
-            message.contains("`yaadgaar project create`"),
-            "{reason}: {message}"
-        );
-    }
+    let personal = message_for("PROJECT_UNREGISTERED_PERSONAL").await;
+    assert!(personal.contains("no such project"), "{personal}");
+    assert!(personal.contains("`yaadgaar project create`"), "{personal}");
+    // ADR-1781: an org-root name cannot be created by a user. The remedy is the
+    // seeder registry, added by an administrator.
+    let org = message_for("PROJECT_UNREGISTERED_ORG").await;
+    assert!(org.contains("no such project"), "{org}");
+    assert!(!org.contains("project create"), "{org}");
+    assert!(org.contains("seeder registry"), "{org}");
+    assert!(org.contains("administrator"), "{org}");
+    // Nothing emits PROJECT_UNRESOLVABLE any more: no create hint.
+    let unresolvable = message_for("PROJECT_UNRESOLVABLE").await;
+    assert!(unresolvable.contains("no such project"), "{unresolvable}");
+    assert!(!unresolvable.contains("project create"), "{unresolvable}");
     for reason in ["PROJECT_NOT_MEMBER", "PROJECT_INVALID", "PROJECT_ARCHIVED"] {
         let message = message_for(reason).await;
         assert!(!message.contains("project create"), "{reason}: {message}");

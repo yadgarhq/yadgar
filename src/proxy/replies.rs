@@ -149,19 +149,28 @@ pub(super) fn unreachable_error(id: &Value, e: &dyn std::fmt::Display) -> String
 }
 
 /// The remedy for a refusal whose reason token says the gateway registers no
-/// project for the key this client sent (ADR-1767), or `None`.
+/// project for the key this client sent (ADR-1784), or `None`.
 ///
 /// Keyed on the TOKEN, never the sentence, for the reason
-/// [`super::outcome::gateway_reason`] gives. It names the command and leaves
+/// [`super::outcome::gateway_reason`] gives. It names the remedy and leaves
 /// running it to the person: no project is ever created automatically.
+///
+/// `PROJECT_UNREGISTERED_PERSONAL`: the person creates the project.
+/// `PROJECT_UNREGISTERED_ORG`: the name is under a seeder root (ADR-1781), so
+/// `project create` is refused; an administrator adds it to the seeder
+/// registry. `PROJECT_UNRESOLVABLE`: the gateway no longer emits it; no hint.
 pub(super) fn create_hint(reason: Option<&str>) -> Option<&'static str> {
-    matches!(
-        reason?,
-        "PROJECT_UNREGISTERED_PERSONAL" | "PROJECT_UNREGISTERED_ORG" | "PROJECT_UNRESOLVABLE"
-    )
-    .then_some(
-        "the gateway registers no project for this workspace. To create your own \
-         project for this repository or folder, run `yaadgaar project create` in it, then \
-         start a new session",
-    )
+    match reason? {
+        "PROJECT_UNREGISTERED_PERSONAL" => Some(
+            "the gateway registers no project for this workspace. To create your own \
+             project for this repository or folder, run `yaadgaar project create` in it, then \
+             start a new session",
+        ),
+        "PROJECT_UNREGISTERED_ORG" => Some(
+            "the gateway registers no project for this workspace, and its name is under an \
+             organisation namespace that users cannot create projects in. Ask an administrator \
+             to add the project to the estate's seeder registry",
+        ),
+        _ => None,
+    }
 }

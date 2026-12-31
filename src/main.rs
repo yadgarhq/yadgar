@@ -9,6 +9,7 @@
 
 mod admin;
 mod call;
+mod claude_note;
 mod config;
 mod enrolment;
 mod expiry;
@@ -31,12 +32,18 @@ use std::io::Write as _;
 
 use anyhow::Context as _;
 use clap::{Parser, Subcommand};
+use claude_note::claude_code_note;
 
 #[derive(Parser)]
 #[command(
     name = "yaadgaar",
     version,
-    about = "Log in once, then serve MCP to your agent by proxying to the gateway."
+    about = "Log in once, then serve MCP to your agent by proxying to the gateway.",
+    after_help = "Setup, in this order:\n  \
+        1. `enrol <token>` (a token from your admin), or `login --gateway <url> --username <name>`\n  \
+        2. `install`: registers yadgar with Claude Code, the one client it supports\n  \
+        3. `verify`: checks that the install is intact\n  \
+        4. `whoami`: shows who the saved credential names"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -138,11 +145,14 @@ enum Command {
     /// gateway needs no client release (D75).
     Serve,
 
-    /// Register hooks, the rules reference and the MCP entry.
+    /// Register yadgar with Claude Code: the hooks, the rules and the MCP entry.
     ///
-    /// Says what it CHANGED and nothing about what it did not, so a repair and
-    /// a no-op do not read alike. It does not run `verify` afterwards, and the
-    /// help text used to say it did.
+    /// Claude Code is the only client it supports. It writes `~/.claude.json`
+    /// (the `yaadgaar` MCP entry), `~/.claude/settings.json` (three hooks),
+    /// `~/.claude/yadgar-rules.md`, and one reference line in
+    /// `~/.claude/CLAUDE.md`. It says what it CHANGED, and nothing about what it
+    /// did not, so a repair and a no-op do not read alike. It does not run
+    /// `verify`; run that next.
     Install,
 
     /// Remove exactly what `install` added, and nothing else.
@@ -155,32 +165,44 @@ enum Command {
     /// drift — and a check nobody runs is indistinguishable from no check.
     Verify,
 
-    /// Dispatch one agent hook.
+    /// Internal: run one agent hook. Claude Code calls it, not you.
     ///
-    /// `settings.json` invokes `yaadgaar hook <name>`, and the argument is the
-    /// HANDLER NAME rather than the event: `SessionStart` carries two
-    /// registrations wanting different behaviour, so an event-keyed dispatcher
-    /// could not serve the registrations at all.
+    /// `settings.json` calls `yaadgaar hook <name>` on an event, and the agent
+    /// sends the event as JSON on stdin. A handler answers on stdout, or refuses
+    /// with exit 2 and the reason on stderr. Claude Code is the only client that
+    /// calls it.
+    // THE ARGUMENT IS THE HANDLER NAME, not the event: `SessionStart` carries two
+    // registrations wanting different behaviour, so an event-keyed dispatcher
+    // could not serve them. `main` reads the name before clap (see `hook_name`).
+    #[command(after_help = "Handlers, by the event they hang on:\n  \
+        session-start    SessionStart: prints the open tasks\n  \
+        task-update      PreToolUse (TaskUpdate): writes a task edit back\n  \
+        task-completed   TaskCompleted: writes a completion back\n\
+        Each reads the event's JSON on stdin.")]
     Hook {
-        /// The handler name from `install::MANAGED_HOOKS`, e.g.
-        /// `session-start`.
-        name: String,
+        /// The handler to run: the one `settings.json` names.
+        #[arg(value_enum)]
+        name: hook::name::HookName,
     },
 
-    /// Print who your saved credential names: your user_id and the stored
-    /// credential expiry (ADR-0959). Never prints the credential itself.
+    /// Print who your saved credential names: your user_id and its expiry.
+    ///
+    /// Never prints the credential itself (ADR-0959).
     Whoami,
 
-    /// Send one tool call and print the tool's JSON answer (ADR-1648).
+    /// Send one tool call and print the tool's JSON answer.
+    // ADR-1648.
     Call(call::Args),
 
-    /// Create and manage your own projects (ADR-1784).
+    /// Create and manage your own projects.
+    // ADR-1784.
     Project {
         #[command(subcommand)]
         command: project::cli::ProjectCommand,
     },
 
-    /// Administrative verbs, run with your own credential (ledger 1552).
+    /// Administrative verbs, run with your own credential.
+    // Ledger 1552.
     Admin {
         #[command(subcommand)]
         command: admin::AdminCommand,
@@ -313,7 +335,7 @@ async fn real_main() -> anyhow::Result<()> {
 
         // Unreachable in practice: `main` takes `hook <name>` before clap, and
         // a `hook` with no name is a clap usage error that exits 2.
-        Command::Hook { name } => hook::process::run(&name, || ()),
+        Command::Hook { name } => hook::process::run(&name.as_str(), || ()),
         Command::Admin { command } => Ok(admin::run(command).await?),
         Command::Whoami => Ok(whoami::run().await?),
         Command::Call(args) => std::process::exit(call::run(args).await),
@@ -388,42 +410,6 @@ fn init_tracing(ansi: bool) {
 fn legacy_config_hint() -> Option<String> {
     let legacy = config::legacy_dir()?;
     config::legacy_hint(&config::base_dir(), &legacy)
-}
-
-/// One line for `install` to print when Claude Code is not on *path*.
-///
-/// `install` writes into `~/.claude` and creates it when it is missing, so on a
-/// machine with no Claude Code it registers into files nothing reads — and
-/// said nothing about it (ledger 1547). *path* is a parameter, read by the
-/// caller, for the reason [`home`] is: a probe that reads `PATH` itself is a
-/// probe whose tests depend on the machine running them.
-fn claude_code_note(path: Option<&std::ffi::OsStr>) -> Option<String> {
-    let found = path.is_some_and(|p| {
-        std::env::split_paths(p).any(|dir| CLAUDE_NAMES.iter().any(|n| is_executable(&dir.join(n))))
-    });
-    (!found).then(|| {
-        "note: Claude Code (`claude`) was not found on PATH; registering anyway, \
-         and it takes effect when Claude Code runs"
-            .to_string()
-    })
-}
-
-/// The names Claude Code's launcher has on PATH: the bare name on Unix, and
-/// the `.exe` or npm's `.cmd` shim on Windows.
-#[cfg(unix)]
-const CLAUDE_NAMES: [&str; 1] = ["claude"];
-#[cfg(not(unix))]
-const CLAUDE_NAMES: [&str; 3] = ["claude.exe", "claude.cmd", "claude"];
-
-#[cfg(unix)]
-fn is_executable(path: &std::path::Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-}
-
-#[cfg(not(unix))]
-fn is_executable(path: &std::path::Path) -> bool {
-    path.is_file()
 }
 
 /// The home directory every managed path is derived from.

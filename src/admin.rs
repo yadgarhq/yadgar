@@ -64,15 +64,16 @@ pub enum AdminCommand {
         revoke_existing: bool,
     },
 
-    /// Revoke EVERY live credential a user holds, now (ADR-0945): a leaked
-    /// token, or a lost machine, killed at once rather than at the person's
-    /// next redemption.
+    /// Revoke EVERY live credential a user holds, now: a leaked token, or a
+    /// lost machine, killed at once rather than at the person's next
+    /// redemption.
     ///
     /// Calls the gateway's `/admin/revoke-credentials` with YOUR credential,
     /// so you must be an administrator. It logs the user out of every
     /// machine. It does NOT change their password and does NOT lock the
     /// account: they can log in again. You may not revoke your own
-    /// credentials. It asks no confirmation, so it can run unattended.
+    /// credentials. It asks no confirmation, so it can run unattended
+    /// (ADR-0945).
     RevokeCredentials {
         /// The user's id, `yadgar:user:<uuidv7>`, as `/admin/create-user`
         /// answered it. The gateway has no lookup by username.

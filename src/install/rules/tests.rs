@@ -1000,3 +1000,30 @@ fn the_rules_say_the_adr_tools_are_optional() {
     let needle = "The five adr tools are optional: a gateway with no adr module does not list them, and a call of one is the unknown-tool error. Use them only when `tools/list` shows them.";
     assert!(folded().contains(needle), "the rules never say: {needle}");
 }
+
+#[test]
+fn the_rules_define_the_yask_trigger_word() {
+    // ADR-1730: `yask` is a word for the USER to type. A message that starts
+    // with it is a question to answer from yadgar. The gateway serves no ask
+    // or recall tool yet, so the rule names them in words, never in
+    // backticks (the rules' own convention for a tool not yet served), and
+    // names ask first and recall as the fallback.
+    let rule = RULES_BODY
+        .split("\n\n")
+        .find(|para| para.contains("`yask`"))
+        .expect("the rules never define the `yask` trigger word");
+    let flat = rule.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("starts with `yask`"), "{flat}");
+    let ask = flat.find("ask tool").expect("the rule never names ask");
+    let recall = flat.find("recall").expect("the rule never names recall");
+    assert!(ask < recall, "ask must come before the recall fallback");
+    assert!(flat.contains("when the gateway offers it"), "{flat}");
+    assert!(
+        flat.contains("cite"),
+        "the rule must require citing sources"
+    );
+    // `yask` is never a tool name; the unserved verbs stay out of backticks,
+    // so the not-served scans above keep covering every served verb.
+    let spans = backticked(RULES_BODY);
+    assert!(!spans.contains(&"recall") && !spans.contains(&"ask"));
+}

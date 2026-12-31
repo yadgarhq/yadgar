@@ -355,11 +355,11 @@ To move to a newer release, `pipx install --force yaadgaar==<version>`.
 
    A key can also be refused with HTTP 403 and the reason `PROJECT_NOT_MEMBER`:
    the account holds no team grant on that organisation project (ADR-0962).
-   The agent sees `yadgar gateway rejected the credential (403 Forbidden):
-<message>`. The credential is valid, and logging in again as the same
-   account does not change the answer. Ask an administrator for a team grant.
-   A team that holds only a read grant gets `PROJECT_READ_ONLY` (also 403) on
-   a write.
+   The agent sees `yadgar gateway refused the project (403 Forbidden):
+<message> (reason PROJECT_NOT_MEMBER)`. The credential is valid, and logging
+   in again as the same account does not change the answer. Ask an
+   administrator for a team grant. A team that holds only a read grant gets
+   `PROJECT_READ_ONLY` (also 403) on a write.
 
 4. **Verify**, now and on a schedule. It exits non-zero when the installed
    environment has drifted from what `install` left.

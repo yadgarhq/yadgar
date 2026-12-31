@@ -6,6 +6,8 @@
 //! `read_blocks` runs CONCURRENTLY with the task listing, under the hook's
 //! one [`super::DEADLINE`]. Run after the listing, it would get what the
 //! listing left, and on a cold gateway the listing alone can take about 9 s.
+//! After the listing answers, the block read gets [`GRACE`] more and no more:
+//! a hung read prints the neutral line instead of holding the hook (#1293).
 //! [`read`] holds the only concurrent join of the session-start reads: a
 //! later read (the checkpoint) adds its arm here rather than a second join.
 //!
@@ -54,6 +56,9 @@ const HEADING: &str = "## Blocks";
 
 /// The one line, and no heading, when the blocks could not be loaded.
 pub(super) const UNLOADED: &str = "Blocks could not be loaded from yaadgaar at session start.";
+
+/// How long the block read may run on after the listing has answered (#1293).
+pub(super) const GRACE: Duration = Duration::from_secs(2);
 
 /// One block, as `read_blocks` answers it (gateway `tools/block/view.rs`).
 #[derive(Deserialize)]
@@ -116,14 +121,49 @@ fn not_offered(message: &str) -> bool {
 }
 
 /// The task listing and the block read, CONCURRENTLY, each under *deadline*.
+///
+/// The block arm runs on after the listing has answered for [`GRACE`] at
+/// most, and never past *deadline* (#1293): a hung `read_blocks` must not hold
+/// the task list for the whole deadline. Another arm added here takes the
+/// same grace.
 pub(super) fn read(caller: &ToolCaller, deadline: Duration) -> (Result<Listing, Failure>, Read) {
-    let blocks = async {
-        tokio::time::timeout(deadline, caller.call_structured("read_blocks", json!({})))
-            .await
-            .map_or(Read::Failed, parse)
+    let (listed_tx, listed_rx) = tokio::sync::oneshot::channel::<()>();
+    let listing = async {
+        let listing = list(caller, deadline).await;
+        let _ = listed_tx.send(());
+        listing
     };
-    let both = async { Ok(tokio::join!(list(caller, deadline), blocks)) };
+    let blocks = async {
+        let call = tokio::time::timeout(deadline, caller.call_structured("read_blocks", json!({})));
+        let grace = async {
+            if listed_rx.await.is_ok() {
+                tokio::time::sleep(GRACE).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        match first(call, grace).await {
+            Some(answer) => answer.map_or(Read::Failed, parse),
+            None => Read::Failed,
+        }
+    };
+    let both = async { Ok(tokio::join!(listing, blocks)) };
     block_on_bounded(both).unwrap_or_else(|failure| (Err(failure), Read::Failed))
+}
+
+/// *work*'s output, or `None` when *stop* finishes first. *work* wins a tie.
+async fn first<T>(
+    work: impl std::future::Future<Output = T>,
+    stop: impl std::future::Future<Output = ()>,
+) -> Option<T> {
+    tokio::pin!(work, stop);
+    std::future::poll_fn(|cx| {
+        if let std::task::Poll::Ready(out) = work.as_mut().poll(cx) {
+            return std::task::Poll::Ready(Some(out));
+        }
+        stop.as_mut().poll(cx).map(|()| None)
+    })
+    .await
 }
 
 /// Add the block part to *text*, the task list: the section, the neutral

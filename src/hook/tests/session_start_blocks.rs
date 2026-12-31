@@ -392,6 +392,70 @@ fn a_gateway_that_does_not_offer_the_block_tools_prints_nothing() {
     );
     let other = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32602,"message":"bad arguments"}}"#;
     assert_neutral(&start("b7-other-32602", routes(other), DEADLINE).unwrap());
+    // The message alone is not enough: another code is a failure (#1293).
+    let wrong_code =
+        r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"message":"unknown tool: read_blocks"}}"#;
+    assert_neutral(&start("b7-32601", routes(wrong_code), DEADLINE).unwrap());
+}
+
+/// #1293: the listing answers at once and `read_blocks` never answers in
+/// time. The block arm gets only [`GRACE`] after the listing, not the whole
+/// 12 s deadline, and the neutral line prints.
+#[test]
+fn a_hung_block_read_costs_only_the_grace_after_the_listing() {
+    let none = blocks_answer(vec![], json!([]));
+    let started = Instant::now();
+    let text = start(
+        "b7-grace",
+        vec![
+            route("find_tasks", "200 OK", one_task(), 0),
+            route("read_blocks", "200 OK", none, 8_000),
+        ],
+        DEADLINE,
+    )
+    .expect("still output");
+    let took = started.elapsed();
+    assert_neutral(&text);
+    assert!(
+        took < GRACE + Duration::from_millis(1_000),
+        "the hook waited on the block read: {took:?}"
+    );
+}
+
+/// The grace never lengthens the deadline: with a deadline shorter than the
+/// grace, the block read still ends at the deadline.
+#[test]
+fn the_grace_is_never_longer_than_the_remaining_deadline() {
+    let deadline = Duration::from_millis(600);
+    let none = blocks_answer(vec![], json!([]));
+    let started = Instant::now();
+    let text = start(
+        "b7-grace-short",
+        vec![
+            route("find_tasks", "200 OK", one_task(), 0),
+            route("read_blocks", "200 OK", none, 8_000),
+        ],
+        deadline,
+    )
+    .expect("still output");
+    assert_neutral(&text);
+    assert!(started.elapsed() < GRACE, "{:?}", started.elapsed());
+}
+
+/// A block answer that arrives inside the grace is still printed.
+#[test]
+fn a_block_answer_inside_the_grace_is_printed() {
+    let blocks = blocks_answer(vec![block("s", "system", "z")], json!([]));
+    let text = start(
+        "b7-in-grace",
+        vec![
+            route("find_tasks", "200 OK", one_task(), 0),
+            route("read_blocks", "200 OK", blocks, 700),
+        ],
+        DEADLINE,
+    )
+    .unwrap();
+    assert!(text.contains("- `s` (SYSTEM)\n> z"), "{text}");
 }
 
 /// The block read OVERLAPS the listing: two 7 s answers inside one 12 s

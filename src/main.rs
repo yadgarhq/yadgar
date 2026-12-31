@@ -167,9 +167,8 @@ enum Command {
         name: String,
     },
 
-    /// Print who your saved credential names: your user_id, your account
-    /// segment, and your private project prefix `local/<account_segment>/`
-    /// (ADR-0959, ADR-0954). Never prints the credential itself.
+    /// Print who your saved credential names: your user_id and the stored
+    /// credential expiry (ADR-0959). Never prints the credential itself.
     Whoami,
 
     /// Send one tool call and print the tool's JSON answer (ADR-1648).

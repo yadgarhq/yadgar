@@ -55,16 +55,36 @@ fn assert_no_token(result: &Result<(), WhoamiError>, printed: &str) {
 const HAPPY: &str = r#"{"account_segment":"0199f1a2-7b3c-7d4e-8f50-123456789abc","user_id":"yadgar:user:0199f1a2-7b3c-7d4e-8f50-123456789abc"}"#;
 
 #[tokio::test]
-async fn it_prints_the_user_id_the_segment_and_the_private_prefix() {
+async fn it_prints_the_user_id_and_no_private_prefix() {
     let (result, printed, _) = ask("200 OK", HAPPY).await;
     assert!(result.is_ok(), "{result:?}");
     assert!(
         printed.contains(&format!("yadgar:user:{SEGMENT}")),
         "{printed}"
     );
-    assert!(printed.contains(&format!("local/{SEGMENT}/")), "{printed}");
-    assert_eq!(printed.matches(SEGMENT).count(), 3, "{printed}");
+    // ADR-1781 R1: a project name is a label, so there is no path prefix to print.
+    assert!(!printed.contains("private prefix"), "{printed}");
+    assert!(!printed.contains("local/"), "{printed}");
+    assert!(!printed.contains("account_segment"), "{printed}");
+    assert_eq!(printed.matches(SEGMENT).count(), 1, "{printed}");
     assert_no_token(&result, &printed);
+}
+
+#[tokio::test]
+async fn an_identity_without_an_account_segment_still_prints() {
+    for body in [
+        r#"{"account_segment":null,"user_id":"yadgar:user:dev"}"#,
+        r#"{"user_id":"yadgar:user:dev"}"#,
+        r#"{"account_segment":"a/b","user_id":"yadgar:user:dev"}"#,
+    ] {
+        let (result, printed, _) = ask("200 OK", body).await;
+        assert!(result.is_ok(), "{body}: {result:?}");
+        assert!(
+            printed.contains("user_id:         yadgar:user:dev\n"),
+            "{body}: {printed}"
+        );
+        assert!(!printed.contains("local/"), "{body}: {printed}");
+    }
 }
 
 #[tokio::test]
@@ -124,23 +144,6 @@ async fn a_404_names_a_gateway_older_than_the_route() {
 }
 
 #[tokio::test]
-async fn a_null_missing_or_empty_segment_is_refused_and_prints_no_prefix() {
-    for body in [
-        r#"{"account_segment":null,"user_id":"yadgar:user:dev"}"#,
-        r#"{"user_id":"yadgar:user:dev"}"#,
-        r#"{"account_segment":"  ","user_id":"yadgar:user:dev"}"#,
-    ] {
-        let (result, printed, _) = ask("200 OK", body).await;
-        assert!(
-            matches!(&result, Err(WhoamiError::NoSegment(id)) if id == "yadgar:user:dev"),
-            "{body}: {result:?}"
-        );
-        assert!(!printed.contains("local/"), "{body}: {printed}");
-        assert_no_token(&result, &printed);
-    }
-}
-
-#[tokio::test]
 async fn a_success_without_a_user_id_is_not_reported_as_one() {
     let (result, printed, _) = ask("200 OK", r#"{"account_segment":"x"}"#).await;
     assert!(
@@ -149,32 +152,6 @@ async fn a_success_without_a_user_id_is_not_reported_as_one() {
     );
     assert!(printed.is_empty(), "{printed}");
     assert_no_token(&result, &printed);
-}
-
-#[tokio::test]
-async fn a_segment_that_cannot_be_one_path_segment_is_refused() {
-    // A slash, whitespace or a control character would make `local/<segment>/`
-    // a different path, or put a terminal escape on screen. The uuid shape is
-    // the gateway's to own, so nothing stricter is checked here.
-    for body in [
-        r#"{"account_segment":"a/b","user_id":"yadgar:user:x"}"#,
-        r#"{"account_segment":"a b","user_id":"yadgar:user:x"}"#,
-        r#"{"account_segment":"a\tb","user_id":"yadgar:user:x"}"#,
-        r#"{"account_segment":"a\u001b[2Jb","user_id":"yadgar:user:x"}"#,
-    ] {
-        let (result, printed, _) = ask("200 OK", body).await;
-        assert!(
-            matches!(&result, Err(WhoamiError::UnsafeSegment(_))),
-            "{body}: {result:?}"
-        );
-        assert!(printed.is_empty(), "{body}: {printed}");
-        let message = result.as_ref().unwrap_err().to_string();
-        assert!(
-            !message.contains('\u{1b}'),
-            "{body}: raw escape in {message:?}"
-        );
-        assert_no_token(&result, &printed);
-    }
 }
 
 #[tokio::test]
@@ -300,21 +277,6 @@ async fn an_escape_sequence_in_a_401_reason_never_reaches_the_error() {
     let (result, _) = ask_expiring(
         "401 Unauthorized",
         r#"{"error":"no\u001b]52;c;aGk=\u0007"}"#,
-        None,
-    )
-    .await;
-    let message = result.unwrap_err().to_string();
-    assert!(
-        !message.contains('\u{1b}') && !message.contains('\u{7}'),
-        "{message:?}"
-    );
-}
-
-#[tokio::test]
-async fn an_escape_sequence_in_the_user_id_without_a_segment_never_reaches_the_error() {
-    let (result, _) = ask_expiring(
-        "200 OK",
-        r#"{"user_id":"yadgar:user:\u001b]52;c;aGk=\u0007"}"#,
         None,
     )
     .await;

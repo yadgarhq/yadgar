@@ -39,7 +39,7 @@ lose its tasks with nothing to report.
 | ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `yaadgaar login`                      | Asks for the gateway address and your credentials once and stores both together. It registers nothing — `install` owns every file the agent client reads.                                                                                                                                                                                       |
 | `yaadgaar enrol`                      | Redeems an admin's enrolment token: sets your password, prints your username, and stores the gateway address and credential. Replaces `login` on the first machine.                                                                                                                                                                             |
-| `yaadgaar whoami`                     | Prints who your saved credential names: your `user_id`, your account segment, and your private project prefix `local/<account_segment>/`. It never prints the credential.                                                                                                                                                                       |
+| `yaadgaar whoami`                     | Prints who your saved credential names: your `user_id` and the credential's `expires_at`. It never prints the credential. To name a project, use `yaadgaar project create` and `yaadgaar project list`.                                                                                                                                         |
 | `yaadgaar project create`             | Creates your own project for this repository or folder (see [Projects](#projects)). Takes no name: a repository is named by its origin, a plain folder `local/<folder name>`.                                                                                                                                                                   |
 | `yaadgaar project list`               | Lists your own projects with their status, and this machine's folder map.                                                                                                                                                                                                                                                                       |
 | `yaadgaar project forget <path>`      | Removes one folder from this machine's map. Sends nothing.                                                                                                                                                                                                                                                                                      |
@@ -234,10 +234,12 @@ The commands call the gateway's `POST /project/{create,rename,archive,unarchive}
 routes (gateway 0.17.0 or later) with the saved login, and `list_projects` for
 `project list`. An older gateway answers 404 and the command says so.
 
-### Finding your private project prefix
+### Finding who you are
 
-A private project path is `local/<account_segment>/…` (ADR-0954). Ask the
-gateway for your segment rather than guessing it:
+A project name is a label you choose: a local project is `local/<folder name>`
+and a private one is `<owner>/<repo>` (ADR-1781, ADR-1784). `whoami` prints no
+project prefix. To create or list your projects, run `yaadgaar project create`
+and `yaadgaar project list`.
 
 ```bash
 yaadgaar whoami
@@ -245,8 +247,6 @@ yaadgaar whoami
 
 ```text
 user_id:         yadgar:user:<uuid>
-account_segment: <uuid>
-private prefix:  local/<uuid>/
 expires_at:      2027-01-19T08:00:00Z
 ```
 
@@ -260,9 +260,7 @@ login, when the gateway refuses the credential (401: it is invalid or revoked,
 so run `yaadgaar login` again; after the stored expiry it names the expiry
 instead), when the gateway cannot be reached, when the
 gateway answers 404 (it is older than 0.12.17 and does not serve the route),
-when the gateway names no account segment (the dev trusted-headers path), and
-when the segment is not one path segment (it holds a `/`, whitespace or a
-control character).
+and when the gateway's answer is not an identity.
 
 ### Credential expiry
 

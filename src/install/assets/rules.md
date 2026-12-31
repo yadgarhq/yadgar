@@ -317,6 +317,12 @@ mean "put this where it belongs". Pick the destination by the kind of content:
 A tool that the gateway does not serve yet is named here in words, not in
 backticks. Use it only when `tools/list` shows it.
 
+**The `yask` trigger word.** When the user's message starts with `yask`, treat
+the rest of the message as a question to answer from yadgar. Call the ask tool
+when the gateway offers it. Otherwise call recall (and the wiki and ADR reads
+where relevant), then answer and cite the sources you used. `yask` is a word
+for the user to type. It is not a tool name.
+
 **Tags and privacy.** A new tag name on a PRIVATE or TEAM memory becomes a
 PROPOSED tag that administrators see. They never see the memory. A queued create
 answers no tag status; an edit that writes tags answers each tag's status. Mark personal

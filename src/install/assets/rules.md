@@ -313,6 +313,23 @@ not of this server. Each adr tool has one job:
   Send that status as `to`. It needs `expect_version`, and the `id` or the
   `number` of the ADR.
 
+**The recall tool.** `recall` returns ranked passages from the memories you
+can read, and from wiki pages where the wiki is registered, for one query.
+Give exactly one of `query` and `handle`. A `query` answers a compact form: a
+`handle`, and results that each hold `n`, a snippet and tags. A `handle` from a
+recall answer expands it: call recall again with that `handle` and no `query`.
+The full form holds each result's content, tags, score, provider and urn. A
+record's other fields need its own read tool. `limit` and `tags` go with
+`query` only. A handle lives one hour unless the deployment set less. A handle
+that is expired, evicted or not yours is refused: run the query again. An
+answer can carry `degraded`. `degraded` names a provider that did not answer,
+so the passages can miss that provider's records. An answer with
+`reranked: false` is in each provider's own order. An answer with `no_handle`
+kept no handle: `too_large` or `cache_unavailable`. Recall is optional, and
+gateway version 0.24.34 is the first to serve it: a gateway with no recall
+module does not list it, and a call of it is the unknown-tool error. Use it
+only when `tools/list` shows it.
+
 **Capture routing.** The words "memorize", "remember", "record" and "forget"
 mean "put this where it belongs". Pick the destination by the kind of content:
 

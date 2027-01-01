@@ -31,6 +31,9 @@ use super::*;
 /// deployment too (ADR-1851), and they refuse every create until the estate
 /// cutover (ADR-1651), so the prose keeps the engine's `adr_add` as the write
 /// path until then.
+/// Recall stage R6 appends `recall` last, as `SERVED` does at gateway
+/// `ebeaf1b` (recall R5, gateway#358, v0.24.34). It is OPTIONAL per deployment
+/// too: the gateway offers it only when the recall module is configured.
 ///
 /// Earlier source: `yadgarhq/gateway` `src/tools.rs` `SERVED` at `2b970b7`, and the
 /// `tools/list` measured on a VM against chart v0.24.17 on 2026-10-17
@@ -38,7 +41,7 @@ use super::*;
 /// `create_project` and v0.17.0 removed it again (ADR-1784 R4: only the
 /// `yaadgaar project create` command creates a project). When the gateway
 /// grows a tool, this list and `assets/rules.md` change together.
-const GATEWAY_TOOLS: [&str; 34] = [
+const GATEWAY_TOOLS: [&str; 35] = [
     "create_task",
     "read_task",
     "find_tasks",
@@ -73,6 +76,7 @@ const GATEWAY_TOOLS: [&str; 34] = [
     "find_adrs",
     "edit_adr",
     "transition_adr",
+    "recall",
 ];
 
 /// Every `backticked` span in *text*.
@@ -802,7 +806,7 @@ fn the_rules_name_each_agent_prompt_tool_once_in_served_order() {
 
 #[test]
 fn the_agent_prompt_names_join_the_fixture_after_the_base_names() {
-    assert_eq!(GATEWAY_TOOLS.len(), 34);
+    assert_eq!(GATEWAY_TOOLS.len(), 35);
     assert_eq!(&GATEWAY_TOOLS[16..23], &AGENT_PROMPT_TOOLS[..]);
 }
 
@@ -922,7 +926,7 @@ const WIKI_TOOLS: [&str; 6] = [
 
 #[test]
 fn the_wiki_names_join_the_fixture_after_the_agent_prompt_names() {
-    assert_eq!(GATEWAY_TOOLS.len(), 34);
+    assert_eq!(GATEWAY_TOOLS.len(), 35);
     assert_eq!(&GATEWAY_TOOLS[23..29], &WIKI_TOOLS[..]);
 }
 
@@ -980,6 +984,50 @@ fn the_rules_say_who_reads_a_new_wiki_page_and_refuse_secrets() {
     }
 }
 
+#[test]
+fn the_recall_name_joins_the_fixture_last() {
+    // Recall stage R6: every name the fixture held at the base, then `recall`.
+    assert_eq!(GATEWAY_TOOLS.len(), 35);
+    assert_eq!(GATEWAY_TOOLS[34], "recall");
+}
+
+#[test]
+fn the_rules_name_recall_once_in_backticks() {
+    let n = backticked(RULES_BODY)
+        .iter()
+        .filter(|s| **s == "recall")
+        .count();
+    assert_eq!(n, 1, "`recall` appears {n} times in backticks, not once");
+}
+
+#[test]
+fn the_rules_say_a_handle_expands_a_recall_answer() {
+    let body = folded();
+    for needle in [
+        "A `handle` from a recall answer expands it:",
+        "call recall again with that `handle` and no `query`",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
+}
+
+#[test]
+fn the_rules_say_recall_returns_ranked_passages_and_what_degraded_means() {
+    let body = folded();
+    for needle in [
+        "`recall` returns ranked passages",
+        "`degraded` names a provider that did not answer",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
+}
+
+#[test]
+fn the_rules_say_recall_is_optional() {
+    let needle = "Recall is optional, and gateway version 0.24.34 is the first to serve it: a gateway with no recall module does not list it, and a call of it is the unknown-tool error. Use it only when `tools/list` shows it.";
+    assert!(folded().contains(needle), "the rules never say: {needle}");
+}
+
 const ADR_TOOLS: [&str; 5] = [
     "create_adr",
     "read_adr",
@@ -991,8 +1039,8 @@ const ADR_TOOLS: [&str; 5] = [
 #[test]
 fn the_adr_names_join_the_fixture_after_the_wiki_names() {
     // Adr stage S8: every name the fixture held at the base, then the five.
-    assert_eq!(GATEWAY_TOOLS.len(), 34);
-    assert_eq!(&GATEWAY_TOOLS[29..], &ADR_TOOLS[..]);
+    assert_eq!(GATEWAY_TOOLS.len(), 35);
+    assert_eq!(&GATEWAY_TOOLS[29..34], &ADR_TOOLS[..]);
 }
 
 #[test]
@@ -1036,9 +1084,10 @@ fn the_rules_say_the_adr_tools_are_optional() {
 fn the_rules_define_the_yask_trigger_word() {
     // ADR-1730: `yask` is a word for the USER to type. A message that starts
     // with it is a question to answer from yadgar. The gateway serves no ask
-    // or recall tool yet, so the rule names them in words, never in
-    // backticks (the rules' own convention for a tool not yet served), and
-    // names ask first and recall as the fallback.
+    // tool, so the rule names it in words, never in backticks (the rules' own
+    // convention for a tool not yet served). Recall is served since recall
+    // R6, but its one backticked name sits in its own section. The rule names
+    // ask first and recall as the fallback.
     let rule = RULES_BODY
         .split("\n\n")
         .find(|para| para.contains("`yask`"))
@@ -1053,10 +1102,12 @@ fn the_rules_define_the_yask_trigger_word() {
         flat.contains("cite"),
         "the rule must require citing sources"
     );
-    // `yask` is never a tool name; the unserved verbs stay out of backticks,
-    // so the not-served scans above keep covering every served verb.
+    // `yask` is never a tool name; `ask` is not served, so it stays out of
+    // backticks. `recall` is served since recall R6 and is named once in
+    // backticks, in its own section, not in this rule.
     let spans = backticked(RULES_BODY);
-    assert!(!spans.contains(&"recall") && !spans.contains(&"ask"));
+    assert!(!spans.contains(&"ask"));
+    assert!(!rule.contains("`recall`"), "{rule}");
 }
 
 /// The arguments each tool needs, as the gateway's `inputSchema` says. A TEST
@@ -1080,7 +1131,7 @@ fn the_rules_define_the_yask_trigger_word() {
 ///   read's `id` or `ids` at `:173-190`.
 /// - adr: `adr/schema.rs:144` (the eight create names), `:93-104` (`id` or
 ///   `number`), `:190` (edit), `:202` (transition `to`, `expect_version`).
-const REQUIRED_ARGS: [(&str, &[&str]); 29] = [
+const REQUIRED_ARGS: [(&str, &[&str]); 30] = [
     ("create_task", &["title"]),
     ("read_task", &["id", "number"]),
     ("edit_task", &["id", "number", "expect_version"]),
@@ -1122,6 +1173,7 @@ const REQUIRED_ARGS: [(&str, &[&str]); 29] = [
     ("read_adr", &["id", "number"]),
     ("edit_adr", &["id", "number", "expect_version"]),
     ("transition_adr", &["id", "number", "expect_version", "to"]),
+    ("recall", &["query", "handle"]),
     ("find_tasks", &[]),
     ("find_memories", &[]),
     ("list_projects", &[]),

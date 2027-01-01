@@ -6,6 +6,8 @@
 
 use std::collections::BTreeMap;
 
+use std::path::Path;
+
 use super::git;
 
 /// Reduce a git remote URL to its `owner/repo` — or `group/sub/repo` — form.
@@ -130,7 +132,24 @@ pub(super) fn apply_insteadof(rules: &BTreeMap<String, String>, url: &str) -> St
 
 /// `url.<REWRITE>.insteadOf <SOURCE>` as git reports it.
 pub(super) fn insteadof_rules() -> BTreeMap<String, String> {
-    let raw = git(&["config", "--get-regexp", r"^url\..*\.insteadof$"], None);
+    insteadof_rules_in(None)
+}
+
+/// [`insteadof_rules`] run in *cwd*. **THE USER'S GLOBAL CONFIG ONLY
+/// (`--global`), NEVER THE REPOSITORY'S OWN.** A `.git/config` that came in a
+/// tarball or a clone could otherwise rewrite the remote, and so the key that
+/// names the project (#1483 N6 (c)). `--global` reads `~/.gitconfig` and the XDG
+/// file, or `GIT_CONFIG_GLOBAL` when it is set.
+pub(super) fn insteadof_rules_in(cwd: Option<&Path>) -> BTreeMap<String, String> {
+    let raw = git(
+        &[
+            "config",
+            "--global",
+            "--get-regexp",
+            r"^url\..*\.insteadof$",
+        ],
+        cwd,
+    );
     insteadof_rules_from(raw.as_deref().unwrap_or_default())
 }
 

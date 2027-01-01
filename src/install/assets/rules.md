@@ -178,8 +178,10 @@ yours in this project: do not assume the write was yours.
 For a notice whose `reason` is `GAVE_UP`, send the same arguments again under
 the same key: if an earlier attempt was applied, the write replays and nothing
 is stored twice. For any other `reason`, nothing was stored: fix the content and
-create it again under a new key, or update the record `target_urn` names; if you
-cannot fix it, tell the person. Use the same key also to repeat a write whose
+create it again under a new key; if you cannot fix it, tell the person. A
+`DIFFERENT_REQUEST` refusal means a different payload holds the key until its
+claim expires, so use a new key for the new request. If the notice or answer
+names a `target_urn`, read the target by it. Use the same key also to repeat a write whose
 answer you did not receive. The same-key rule above covers a queued page
 create too.
 
@@ -193,6 +195,9 @@ only when `tools/list` shows it. Each tool has one job:
   `content`. It always queues, as the paragraph above says.
 - `read_wiki_page` reads pages by `id`, or many by `ids`. A read returns the
   whole body of a page; give `version` to read an older version.
+  Give `anchor` from a search hit, with `id`, to read only that section of the
+  current version; not with `version` or `ids`. Gateway version 0.24.35 is the
+  first to serve `anchor`.
 - `find_wiki_pages` lists the pages you can see, oldest first, one page at a
   time. Rows carry no content: read a page by id for its content.
 - `find_wiki_page_versions` lists the past versions of one page, by its `id`, newest first.
@@ -310,6 +315,23 @@ not of this server. Each adr tool has one job:
 - `transition_adr` moves a proposed ADR that you own to accepted or rejected.
   Send that status as `to`. It needs `expect_version`, and the `id` or the
   `number` of the ADR.
+
+**The recall tool.** `recall` returns ranked passages from the memories you
+can read, and from wiki pages where the wiki is registered, for one query.
+Give exactly one of `query` and `handle`. A `query` answers a compact form: a
+`handle`, and results that each hold `n`, a snippet and tags. A `handle` from a
+recall answer expands it: call recall again with that `handle` and no `query`.
+The full form holds each result's content, tags, score, provider and urn. A
+record's other fields need its own read tool. `limit` and `tags` go with
+`query` only. A handle lives one hour unless the deployment set less. A handle
+that is expired, evicted or not yours is refused: run the query again. An
+answer can carry `degraded`. `degraded` names a provider that did not answer,
+so the passages can miss that provider's records. An answer with
+`reranked: false` is in each provider's own order. An answer with `no_handle`
+kept no handle: `too_large` or `cache_unavailable`. Recall is optional, and
+gateway version 0.24.34 is the first to serve it: a gateway with no recall
+module does not list it, and a call of it is the unknown-tool error. Use it
+only when `tools/list` shows it.
 
 **Capture routing.** The words "memorize", "remember", "record" and "forget"
 mean "put this where it belongs". Pick the destination by the kind of content:

@@ -156,6 +156,17 @@ fn read_marker(start: &Path, dir: &Path, candidate: PathBuf) -> Marker {
         Ok(body) => body,
         Err(_) => return Marker::Unreadable(candidate),
     };
+    // #1483 N6 (c): a marker FILE that is a symbolic link is never honoured,
+    // whatever it names: the file it points at could hold any one-line key.
+    // The walk ends and the origin names the project, as for a `local/` marker.
+    if std::fs::symlink_metadata(&candidate).is_ok_and(|m| m.file_type().is_symlink()) {
+        tracing::warn!(
+            "{} is a symbolic link, so it is ignored. Write the project key into \
+             the file itself",
+            candidate.display()
+        );
+        return Marker::Ignored(candidate);
+    }
     if let Some(why) = local_marker_refusal(start, dir, &body) {
         tracing::warn!(
             "{} names the local project `{}`, and {why}, so it is ignored. To give \

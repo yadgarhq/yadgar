@@ -195,6 +195,9 @@ only when `tools/list` shows it. Each tool has one job:
   `content`. It always queues, as the paragraph above says.
 - `read_wiki_page` reads pages by `id`, or many by `ids`. A read returns the
   whole body of a page; give `version` to read an older version.
+  Give `anchor` from a search hit, with `id`, to read only that section of the
+  current version; not with `version` or `ids`. Gateway version 0.24.35 is the
+  first to serve `anchor`.
 - `find_wiki_pages` lists the pages you can see, oldest first, one page at a
   time. Rows carry no content: read a page by id for its content.
 - `find_wiki_page_versions` lists the past versions of one page, by its `id`, newest first.

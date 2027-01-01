@@ -1028,6 +1028,12 @@ fn the_rules_say_recall_is_optional() {
     assert!(folded().contains(needle), "the rules never say: {needle}");
 }
 
+#[test]
+fn the_rules_say_read_wiki_page_takes_an_anchor() {
+    let needle = "Give `anchor` from a search hit, with `id`, to read only that section of the current version; not with `version` or `ids`. Gateway version 0.24.35 is the first to serve `anchor`.";
+    assert!(folded().contains(needle), "the rules never say: {needle}");
+}
+
 const ADR_TOOLS: [&str; 5] = [
     "create_adr",
     "read_adr",

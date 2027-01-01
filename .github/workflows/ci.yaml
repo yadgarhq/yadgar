@@ -107,9 +107,11 @@ jobs:
           cargo metadata --locked --format-version 1 \
             | jq -e '.packages[] | select(.name == "yaadgaar") | .version == "0.0.1"'
 
-  # THE WINDOWS ARMS COMPILE ON EVERY PULL REQUEST (ledger 1551). Every
-  # `cfg(not(unix))` branch was first compiled by the Windows wheel jobs on
-  # the release tag, the worst moment to learn it does not build.
+  # THE WINDOWS ARMS COMPILE AND RUN ON EVERY PULL REQUEST (ledger 1551, 1485).
+  # Every `cfg(not(unix))` branch was first compiled by the Windows wheel jobs
+  # on the release tag, the worst moment to learn it does not build. The
+  # `#[cfg(windows)]` tests compiled here but never ran until 1485, so the job
+  # now runs `cargo test`, with the flags of the Linux test job in `actions`.
   windows:
     if: github.event_name == 'pull_request'
     runs-on: windows-latest
@@ -119,8 +121,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: cargo check for Windows
-        run: cargo check --locked --all-targets
+      - name: cargo test for Windows
+        run: cargo test --locked --all-features
       # The checkout here has CRLF line endings, so this exercises the stamp's
       # `\r?\n` branch that the Windows wheel legs depend on. AFTER the check:
       # the stamp rewrites the version, and the check is of the real tree.

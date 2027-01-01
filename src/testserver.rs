@@ -284,3 +284,16 @@ fn scratch_dirs_never_repeat_under_one_label_across_threads() {
         let _ = std::fs::remove_dir(dir);
     }
 }
+
+/// The `eol` attribute git applies to *path* (relative to the repository) on
+/// checkout: `lf`, or `unspecified` when nothing pins it.
+pub fn checkout_eol(path: &str) -> String {
+    let out = std::process::Command::new("git")
+        .args(["check-attr", "eol", "--", path])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("git runs");
+    assert!(out.status.success(), "{out:?}");
+    let line = String::from_utf8(out.stdout).unwrap();
+    line.trim_end().rsplit(": ").next().unwrap().to_string()
+}

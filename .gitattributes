@@ -1,0 +1,10 @@
+# LF on every checkout, Windows included, for the files whose bytes a test or
+# the binary depends on (yaadgaar 1498). The recorded Claude Code fixtures are
+# byte-for-byte copies, and `include_str!` embeds the rules asset into the
+# binary, so a CRLF checkout changed both.
+#
+# NOT `* eol=lf`: the Windows CI job stamps a version onto a CRLF checkout of
+# Cargo.toml and Cargo.lock on purpose, to exercise the stamp's `\r?\n` branch
+# that the Windows wheel builds depend on.
+tests/fixtures/** eol=lf
+src/install/assets/** eol=lf

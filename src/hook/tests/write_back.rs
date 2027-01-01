@@ -581,13 +581,16 @@ fn the_kill_switch_and_scope_none_pass_a_mirrored_task_through() {
 
 #[test]
 fn a_refusal_never_carries_the_text_claude_code_reads_as_a_missing_hook() {
-    let io = std::io::Error::from(std::io::ErrorKind::NotFound);
+    // The text is Claude Code's, not the OS's: every platform scrubs it.
+    let carried = format!("x: {MISSING_FILE} (os error 2)");
+    assert!(!scrub(&carried).contains(MISSING_FILE), "{carried}");
     let raw = format!("x: {}", std::io::Error::from_raw_os_error(2));
-    assert!(
-        raw.contains(MISSING_FILE),
-        "the OS text changed: {raw} ({io})"
-    );
-    assert!(!scrub(&raw).contains(MISSING_FILE));
+    assert!(!scrub(&raw).contains(MISSING_FILE), "{raw}");
+    // On Unix the OS's own text for a missing file IS that text, which is how
+    // an `io::Error` carries it into a refusal. Windows words it otherwise
+    // ("The system cannot find the file specified."), so this half is Unix's.
+    #[cfg(unix)]
+    assert!(raw.contains(MISSING_FILE), "the OS text changed: {raw}");
     // An unknown handler name allows, with nothing read.
     let d = handle(
         "no-such-handler",

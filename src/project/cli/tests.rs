@@ -273,7 +273,9 @@ async fn an_unreadable_project_id_file_is_refused_by_name() {
     std::fs::write(repo.join(".yadgar/project-id"), [0xff, 0xfe]).unwrap();
 
     let message = refused(f.run(&repo, &args(), &mut Scripted::none(), None).await.0);
-    assert!(message.contains(".yadgar/project-id"), "{message}");
+    // The platform's own separator: `.yadgar\project-id` on Windows.
+    let file = Path::new(".yadgar").join("project-id");
+    assert!(message.contains(&file.display().to_string()), "{message}");
 }
 
 #[tokio::test]

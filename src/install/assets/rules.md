@@ -178,8 +178,10 @@ yours in this project: do not assume the write was yours.
 For a notice whose `reason` is `GAVE_UP`, send the same arguments again under
 the same key: if an earlier attempt was applied, the write replays and nothing
 is stored twice. For any other `reason`, nothing was stored: fix the content and
-create it again under a new key, or update the record `target_urn` names; if you
-cannot fix it, tell the person. Use the same key also to repeat a write whose
+create it again under a new key; if you cannot fix it, tell the person. A
+`DIFFERENT_REQUEST` refusal means a different payload holds the key until its
+claim expires, so use a new key for the new request. If the notice or answer
+names a `target_urn`, read the target by it. Use the same key also to repeat a write whose
 answer you did not receive. The same-key rule above covers a queued page
 create too.
 

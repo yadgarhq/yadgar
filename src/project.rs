@@ -432,9 +432,9 @@ mod remote;
 use marker::{effective_uid, marker_as};
 pub(crate) use marker::{marker, Marker};
 
-#[cfg(test)]
-use remote::insteadof_rules_from;
 use remote::{apply_insteadof, insteadof_rules, normalise_remote};
+#[cfg(test)]
+use remote::{insteadof_rules_from, insteadof_rules_in};
 
 pub(crate) use cli::refused_folder;
 

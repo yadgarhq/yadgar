@@ -320,6 +320,32 @@ async fn the_root_home_and_tmp_are_refused_before_any_call() {
     assert_eq!(f.map_text(), None);
 }
 
+/// #1483 N3 (a): the guards are unconditional. A `$HOME` that is a git work tree
+/// with an origin, or that holds a marker, is refused before the repository
+/// branch names a project; nothing is sent.
+#[tokio::test]
+async fn home_is_refused_even_when_it_is_a_repository_or_holds_a_marker() {
+    let f = Fixture::new("cli-create-guards-home-repo");
+    let home = f.root.join("home");
+    crate::project::tests::repo_with_origin(&home, "git@sentinel-forge:Owner/Dotfiles.git");
+    let message = refused(f.run(&home, &args(), &mut Scripted::none(), None).await.0);
+    assert!(message.contains("your home directory"), "{message}");
+
+    let marked = Fixture::new("cli-create-guards-home-marker");
+    let home = marked.folder("home");
+    std::fs::create_dir_all(home.join(".yadgar")).unwrap();
+    std::fs::write(home.join(".yadgar/project-id"), "owner/repo\n").unwrap();
+    let message = refused(
+        marked
+            .run(&home, &args(), &mut Scripted::none(), None)
+            .await
+            .0,
+    );
+    assert!(message.contains("your home directory"), "{message}");
+    assert_eq!(f.map_text(), None);
+    assert_eq!(marked.map_text(), None);
+}
+
 #[tokio::test]
 async fn a_deleted_path_that_folds_to_the_root_or_home_is_still_refused() {
     // The lexical fallback is reached only for a path that does not exist, and

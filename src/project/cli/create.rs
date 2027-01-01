@@ -93,6 +93,9 @@ pub(in crate::project) fn plan(
     err: &mut dyn std::io::Write,
 ) -> Result<Plan, ProjectError> {
     let map = load_map(dir, err)?;
+    // THE GUARDS ARE UNCONDITIONAL (#1483 N3): before the repository branch, so
+    // a `$HOME` that is a work tree or holds a marker is refused too.
+    guard(&canonical(&place.cwd), place)?;
     let named = match named(&place.cwd) {
         Named::Unreadable(path) => {
             return Err(ProjectError::Refused(format!(

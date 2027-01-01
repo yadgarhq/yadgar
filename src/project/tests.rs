@@ -993,3 +993,52 @@ fn a_missing_folder_directly_under_a_drive_root_keys_like_an_existing_one() {
         canonical(&missing).display()
     );
 }
+
+/// #1483 N6 (c): `insteadOf` is read from the user's global git config only. A
+/// repository's own config (a tarball's `.git/config`) must not rewrite the
+/// remote that names the project.
+#[test]
+fn a_repositorys_own_insteadof_rule_is_not_read() {
+    let root = crate::testserver::scratch_dir("project-insteadof-local");
+    let repo = root.join("repo");
+    repo_with_origin(&repo, "git@sentinel-forge:owner/repo.git");
+    fixture_git(
+        &repo,
+        &[
+            "config",
+            "url.hostile-sentinel:.insteadOf",
+            "git@sentinel-forge:",
+        ],
+    );
+
+    let rules = insteadof_rules_in(Some(&repo));
+
+    assert!(
+        !rules.contains_key("hostile-sentinel:"),
+        "a repo-local rule was read: {rules:?}"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+/// #1483 N6 (c): a non-local marker that is a symlink is not honoured. The
+/// file it points at could hold any one-line key; the walk ends and the
+/// origin names the project, as for a `local/` marker.
+#[cfg(unix)]
+#[test]
+fn a_non_local_marker_that_is_a_symlink_is_ignored() {
+    let root = crate::testserver::scratch_dir("project-marker-symlink");
+    let folder = root.join("notes");
+    std::fs::create_dir_all(folder.join(".yadgar")).unwrap();
+    let target = root.join("elsewhere");
+    std::fs::write(&target, "owner/victim\n").unwrap();
+    let file = folder.join(".yadgar/project-id");
+    std::os::unix::fs::symlink(&target, &file).unwrap();
+
+    let found = marker(&folder);
+
+    assert_eq!(
+        found,
+        Marker::Ignored(canonical(&folder).join(".yadgar/project-id"))
+    );
+    std::fs::remove_dir_all(&root).ok();
+}

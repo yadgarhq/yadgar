@@ -86,6 +86,26 @@ fn the_directory_a_real_claude_code_run_wrote_passes() {
 }
 
 #[test]
+fn the_recorded_fixtures_check_out_with_lf_line_ends_on_every_platform() {
+    // Yaadgaar 1498: a Windows checkout turned `.highwatermark`'s "2\n" into
+    // "2\r\n", and the strict check (right: Claude Code writes bare digits)
+    // refused the recorded run. The fixtures are recorded bytes, so the
+    // checkout must not rewrite them.
+    for path in [
+        "tests/fixtures/claude-code/list-2.1.296/.highwatermark",
+        "tests/fixtures/claude-code/list-2.1.296/1.json",
+        "tests/fixtures/claude-code/hook-payloads.jsonl",
+        "tests/fixtures/claude-code/task-shape-v1.json",
+    ] {
+        assert_eq!(crate::testserver::checkout_eol(path), "lf", "{path}");
+    }
+    // NOT the whole tree: the Windows CI job stamps a version onto a CRLF
+    // checkout of the manifests on purpose, to exercise the stamp's `\r?\n`.
+    assert_eq!(crate::testserver::checkout_eol("Cargo.toml"), "unspecified");
+    assert_eq!(crate::testserver::checkout_eol("Cargo.lock"), "unspecified");
+}
+
+#[test]
 fn a_directory_in_the_recorded_shape_passes_and_is_listed() {
     let dir = scratch_dir("shape-good");
     let mut full = task("3");

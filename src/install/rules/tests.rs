@@ -328,6 +328,18 @@ fn has_reference_matches_the_exact_line_only() {
 }
 
 #[test]
+fn the_rules_body_is_the_same_bytes_whatever_platform_built_the_binary() {
+    // Yaadgaar 1498: `include_str!` reads the checkout, and a Windows checkout
+    // had CRLF, so the Windows wheel installed a different rules file than the
+    // Linux one, and every rule a test matched across a line end went unseen.
+    assert_eq!(
+        crate::testserver::checkout_eol("src/install/assets/rules.md"),
+        "lf"
+    );
+    assert!(!RULES_BODY.contains('\r'), "the rules body has a CR");
+}
+
+#[test]
 fn the_rules_say_to_ask_once_when_no_ledger_is_named_for_deferred_work() {
     // Ledger 1565: both ledgers tell the model to file deferred work, and these
     // rules say "not both" — so with both present and nothing naming one, the

@@ -389,7 +389,7 @@ fn the_rules_teach_edit_task_patch_mode() {
         "`PATCH_NEW_SHA256_MISMATCH`",
         "`transition_task` can also return `VERSION_MISMATCH`",
         "`unspecified` means the prior status is unknown",
-        "This file describes the task, project, memory, wiki, block and agent-prompt tools of gateway version 0.23.2, and the adr tools of gateway version 0.24.10.",
+        "This file describes the task, project, memory, wiki, block and agent-prompt tools of gateway version 0.23.2, the adr tools of gateway version 0.24.10, and the `project_id` on task answers of gateway version 0.24.29.",
         "The wiki and adr tools are optional",
     ] {
         assert!(body.contains(needle), "the rules never say: {needle}");
@@ -435,6 +435,23 @@ fn the_rules_teach_the_project_map_and_project_create() {
         !body.contains("`create_project`"),
         "the rules still name the removed `create_project` tool"
     );
+}
+
+#[test]
+fn the_rules_say_every_task_answer_names_its_project() {
+    // Yaadgaar #687 (option A, gateway#352): every task answer carries
+    // `project_id`, so an agent confirms its project from the answer and
+    // keeps no copy of the client's derive rule.
+    let body = folded();
+    for needle in [
+        "Every task answer carries `project_id`, the name of a project.",
+        "In a `read_task` answer it is the project the task is in.",
+        "In a `find_tasks` answer it is the project listed, once per answer.",
+        "answer it is the project written to.",
+        "Read it to confirm which project a call used.",
+    ] {
+        assert!(body.contains(needle), "the rules never say: {needle}");
+    }
 }
 
 #[test]

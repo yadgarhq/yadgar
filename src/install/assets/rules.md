@@ -103,6 +103,11 @@ tool, memory tools, wiki tools, block tools, agent-prompt tools and adr tools, n
 - `read_task`, `edit_task` and `transition_task` each take either the `id` or
   the `number` of the task, never both. A `number` is the task's number in the
   caller's own project.
+- Every task answer carries `project_id`, the name of a project. In a
+  `read_task` answer it is the project the task is in. In a `find_tasks`
+  answer it is the project listed, once per answer. In a `create_task`,
+  `edit_task` or `transition_task` answer it is the project written to. Read
+  it to confirm which project a call used.
 - `list_projects` lists the projects the caller can use.
 
 **When a call is refused, read the message.** A refusal a program can act on
@@ -334,4 +339,4 @@ or preference memories PRIVATE. Pass `visibility: "private"` when you create the
 memory; an edit cannot change it.
 
 This file describes the task, project, memory, wiki, block and agent-prompt tools of
-gateway version 0.23.2, and the adr tools of gateway version 0.24.10. The wiki and adr tools are optional on the gateway. A newer gateway can serve more; its tool list is the authority.
+gateway version 0.23.2, the adr tools of gateway version 0.24.10, and the `project_id` on task answers of gateway version 0.24.29. The wiki and adr tools are optional on the gateway. A newer gateway can serve more; its tool list is the authority.

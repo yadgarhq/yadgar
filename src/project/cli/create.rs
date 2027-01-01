@@ -18,7 +18,7 @@ use self::names::{folder_name, local_name};
 use super::gateway::{self, Row};
 use super::{load_map, same_name, Conn, Place, ProjectError};
 use crate::printable::printable;
-use crate::project::{canonical, first_segment_is_local, map, named, Named};
+use crate::project::{canonical, display_text, first_segment_is_local, map, named, shown, Named};
 
 /// The flags of `create`.
 pub(in crate::project) struct Args {
@@ -97,7 +97,7 @@ pub(in crate::project) fn plan(
         Named::Unreadable(path) => {
             return Err(ProjectError::Refused(format!(
                 "{} exists and cannot be read, so it names no project; fix or delete it",
-                printable(&path.display().to_string())
+                printable(&shown(&path))
             )))
         }
         // NEVER THE FOLDER NAME IN ITS PLACE: a third-party checkout must not
@@ -153,7 +153,7 @@ fn folder(
 ) -> Result<Plan, ProjectError> {
     let path = canonical(&place.cwd);
     guard(&path, place)?;
-    let shown = path.display().to_string();
+    let shown = shown(&path);
     let Some(path_text) = path.to_str().map(str::to_string) else {
         return Err(ProjectError::Refused(format!(
             "{} is not a UTF-8 path, so it cannot be mapped",
@@ -166,7 +166,7 @@ fn folder(
                 "{} is inside {}, which is mapped to `{}`; run `yaadgaar project create \
                  --nested` to give it a project of its own",
                 printable(&shown),
-                printable(outer),
+                printable(&display_text(outer)),
                 printable(name)
             )));
         }
@@ -213,7 +213,7 @@ fn guard(path: &Path, place: &Place) -> Result<(), ProjectError> {
     match what {
         Some(what) => Err(ProjectError::Refused(format!(
             "{} is {what}; run `yaadgaar project create` in a folder of its own",
-            printable(&path.display().to_string())
+            printable(&shown(path))
         ))),
         None => Ok(()),
     }
@@ -381,8 +381,8 @@ pub(in crate::project) async fn send(
                 err,
                 "{verb}: `{}`; mapped {} to it in {}",
                 row.name,
-                printable(path),
-                printable(&dir.join(map::FILE).display().to_string())
+                printable(&display_text(path)),
+                printable(&shown(&dir.join(map::FILE)))
             )?;
             report(&row, out, err)
         }

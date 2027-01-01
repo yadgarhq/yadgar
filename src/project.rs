@@ -84,7 +84,7 @@ pub fn name_of(resolution: Resolution) -> Option<String> {
             tracing::warn!(
                 "{} exists and cannot be read, so no project is named here; fix or \
                  delete it",
-                path.display()
+                display::shown(&path)
             );
             None
         }
@@ -422,6 +422,8 @@ fn git_command(args: &[&str], cwd: Option<&Path>, hardening: Hardening) -> Comma
 }
 
 pub mod cli;
+mod display;
+pub(crate) use display::{display_text, shown};
 mod map;
 mod marker;
 mod remote;

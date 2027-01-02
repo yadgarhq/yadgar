@@ -159,7 +159,7 @@ unicase = "2"
 
 # The password prompt at login, which must not echo and must not land in shell
 # history — the two ways a credential leaks from an interactive CLI.
-rpassword = "7"
+rpassword = "8"
 
 # `O_NOFOLLOW`, and nothing else: the credential and token files are opened
 # with it, so a symlink planted at either path is refused rather than
